@@ -1,0 +1,12 @@
+# Ayrı Caddy yapılandırma bloğu (Nginx yerine Caddy kullanılıyorsa /etc/caddy/Caddyfile içine eklenir)
+# KYKTagram bloğuna dokunmaz.
+
+biga-sinav.duckdns.org {
+    encode gzip zstd
+    reverse_proxy 127.0.0.1:3001
+    header {
+        X-Frame-Options "SAMEORIGIN"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+}

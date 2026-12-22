@@ -1,0 +1,172 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="light"] {
+  --bg-canvas: #F6F7F8;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #EFEFF2;
+  --border-hairline: #E2E4E8;
+  --text-primary: #0D0D0F;
+  --text-secondary: #575761;
+  --accent-lime: #CCFF00;
+  --accent-lime-hover: #BEF000;
+  --accent-lime-text: #000000;
+
+  --semantic-danger: #DC2626;
+  --semantic-danger-bg: #FEF2F2;
+  --semantic-warning: #D97706;
+  --semantic-warning-bg: #FFFBEB;
+  --semantic-success: #059669;
+  --semantic-success-bg: #ECFDF5;
+  --semantic-info: #2563EB;
+  --semantic-info-bg: #EFF6FF;
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #070708;
+  --bg-surface: #111113;
+  --bg-subtle: #18181B;
+  --border-hairline: #26262B;
+  --text-primary: #FFFFFF;
+  --text-secondary: #9A9AA3;
+  --accent-lime: #CCFF00;
+  --accent-lime-hover: #D9FF33;
+  --accent-lime-text: #000000;
+
+  --semantic-danger: #EF4444;
+  --semantic-danger-bg: rgba(239, 68, 68, 0.14);
+  --semantic-warning: #F59E0B;
+  --semantic-warning-bg: rgba(245, 158, 11, 0.14);
+  --semantic-success: #10B981;
+  --semantic-success-bg: rgba(16, 185, 129, 0.14);
+  --semantic-info: #3B82F6;
+  --semantic-info-bg: rgba(59, 130, 246, 0.14);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: 'Inter', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Primary Electric Lime CTA — always #000000 text & icons */
+.btn-lime {
+  background-color: var(--accent-lime);
+  color: #000000;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 8px;
+  font-weight: 600;
+  transition: background-color 140ms ease, transform 100ms ease;
+}
+
+.btn-lime:hover:not(:disabled) {
+  background-color: var(--accent-lime-hover);
+}
+
+.btn-lime:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.btn-lime:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+}
+
+.input-field {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.input-field:focus {
+  outline: none;
+  border-color: var(--text-primary);
+}
+
+/* Vector Print Foundations */
+.print-holiday-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #f1f5f9,
+    #f1f5f9 6px,
+    #e2e8f0 6px,
+    #e2e8f0 12px
+  );
+}
+
+.print-avoid-break {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.print-page-break {
+  break-after: page;
+  page-break-after: always;
+}
+
+@media print {
+  @page {
+    margin: 10mm;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #0D0D0F !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+  }
+
+  table thead {
+    display: table-header-group;
+  }
+
+  tr,
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
