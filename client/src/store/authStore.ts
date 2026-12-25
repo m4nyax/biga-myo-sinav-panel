@@ -18,6 +18,7 @@ interface AuthState {
     password: string;
   }) => Promise<UserDTO>;
   logout: () => Promise<void>;
+  setUser: (user: UserDTO) => void;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
@@ -64,4 +65,6 @@ export const useAuthStore = create<AuthState>((set) => ({
     useSettingsStore.getState().reset();
     set({ user: null });
   },
+
+  setUser: (user) => set({ user }),
 }));

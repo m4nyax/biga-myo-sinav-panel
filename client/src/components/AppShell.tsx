@@ -453,7 +453,7 @@ export function AppShell() {
             {user && (
               <div ref={profileRef} className="relative mt-1.5 pt-2 border-t border-white/30 dark:border-white/12 shrink-0">
                 {profileMenuOpen && (
-                  <div className="glass-sidebar absolute bottom-[calc(100%+8px)] left-0 right-0 rounded-2xl p-1.5 z-50 space-y-0.5 shadow-2xl">
+                  <div className="glass-popover absolute bottom-[calc(100%+8px)] left-0 right-0 rounded-2xl p-1.5 z-50 space-y-0.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -464,17 +464,6 @@ export function AppShell() {
                     >
                       <KeyRound className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                       Şifre Değiştir
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProfileMenuOpen(false);
-                        navigate('/ayarlar');
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                    >
-                      <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                      Kurum Ayarları
                     </button>
                     <div className="h-px bg-black/10 dark:bg-white/10 my-1" />
                     <button
