@@ -14,7 +14,6 @@ import {
   ClipboardCheck,
   FileSpreadsheet,
   FileText,
-  KeyRound,
   LayoutDashboard,
   LayoutGrid,
   LogOut,
@@ -33,7 +32,6 @@ import { ROLE_LABELS } from '@sinav-panel/shared';
 import { BrandLogo } from './BrandLogo';
 import { QuickSearchModal } from './QuickSearchModal';
 import { LiquidGlassThemeToggle } from './LiquidGlassThemeToggle';
-import { ChangePasswordModal } from './ChangePasswordModal';
 import { useAuthStore } from '../store/authStore';
 import { useThemeStore } from '../store/themeStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -152,7 +150,6 @@ export function AppShell() {
   const fetchLiveStatus = useSettingsStore((s) => s.fetchLiveStatus);
 
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
-  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sidebarView, setSidebarView] = useState<'main' | 'activity'>('main');
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -453,23 +450,19 @@ export function AppShell() {
             {user && (
               <div ref={profileRef} className="relative mt-1.5 pt-2 border-t border-white/30 dark:border-white/12 shrink-0">
                 {profileMenuOpen && (
-                  <div className="glass-popover absolute bottom-[calc(100%+8px)] left-0 right-0 rounded-2xl p-1.5 z-50 space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProfileMenuOpen(false);
-                        setPasswordModalOpen(true);
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                    >
-                      <KeyRound className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                      Şifre Değiştir
-                    </button>
-                    <div className="h-px bg-black/10 dark:bg-white/10 my-1" />
+                  <div className="glass-popover absolute bottom-[calc(100%+8px)] left-0 right-0 rounded-2xl p-2 z-50 space-y-1.5">
+                    <div className="px-2.5 py-1 border-b border-black/10 dark:border-white/10">
+                      <div className="text-[11.5px] font-semibold truncate text-[var(--text-primary)]">
+                        {user.email_or_username}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-secondary)]">
+                        {ROLE_LABELS[user.role]}
+                      </div>
+                    </div>
                     <button
                       type="button"
                       onClick={handleLogout}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] font-medium text-[var(--semantic-danger)] hover:bg-[var(--semantic-danger-bg)] transition-colors cursor-pointer"
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[12.5px] font-medium text-[var(--semantic-danger)] hover:bg-[var(--semantic-danger-bg)] transition-colors cursor-pointer"
                     >
                       <LogOut className="w-3.5 h-3.5" />
                       Çıkış Yap
@@ -713,7 +706,6 @@ export function AppShell() {
       </div>
 
       {quickSearchOpen && <QuickSearchModal onClose={() => setQuickSearchOpen(false)} />}
-      {passwordModalOpen && <ChangePasswordModal onClose={() => setPasswordModalOpen(false)} />}
     </div>
   );
 }
