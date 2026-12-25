@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ExcelJS from 'exceljs';
-import { AlertTriangle, FileSpreadsheet, Printer } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileSpreadsheet,
+  Maximize2,
+  Printer,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import {
   DOC_THEME_LABELS,
   EXAM_TYPE_LABELS,
@@ -47,6 +55,12 @@ type PrintTemplate = 'matrix' | 'program' | 'instructor' | 'room';
 type AxisMode = 'day-x-session' | 'session-x-day';
 type DensityMode = 'compact' | 'normal' | 'comfortable';
 
+// Exact A4 CSS pixel dimensions at 96 DPI (with 7mm landscape / 10mm portrait margins)
+const A4_LANDSCAPE_W_PX = 1070; // 283mm printable width
+const A4_LANDSCAPE_H_PX = 740;  // 196mm printable height
+const A4_PORTRAIT_W_PX = 718;   // 190mm printable width
+const A4_PORTRAIT_H_PX = 1047;  // 277mm printable height
+
 function formatTrDate(iso: string): string {
   const [y, m, d] = iso.split('-');
   return d && m && y ? `${d}.${m}.${y}` : iso;
@@ -67,6 +81,74 @@ function sortExamsChronologically(exams: HydratedExam[]): HydratedExam[] {
   );
 }
 
+/**
+ * Scaled A4 Sheet Host:
+ * Scales the real A4 paper to fit 100% cleanly inside the preview stage (zero horizontal overflow or cutoff!),
+ * while printing at true 100% vector A4 resolution via @media print.
+ */
+function ScaledPaperSheet({
+  paperWidthPx,
+  paperMinHeightPx,
+  previewScale,
+  printZoom = 1,
+  pageBreakAfter = false,
+  contentRef,
+  children,
+}: {
+  paperWidthPx: number;
+  paperMinHeightPx: number;
+  previewScale: number;
+  printZoom?: number;
+  pageBreakAfter?: boolean;
+  contentRef?: React.RefObject<HTMLDivElement | null>;
+  children: React.ReactNode;
+}) {
+  const innerSheetRef = useRef<HTMLDivElement>(null);
+  const [sheetHeightPx, setSheetHeightPx] = useState(paperMinHeightPx);
+
+  useEffect(() => {
+    const el = innerSheetRef.current;
+    if (!el) return;
+    const measure = () => setSheetHeightPx(Math.max(paperMinHeightPx, el.offsetHeight));
+    measure();
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [paperMinHeightPx, children]);
+
+  return (
+    <div
+      className={`print-scale-wrapper mx-auto relative ${pageBreakAfter ? 'print-page-break' : ''}`}
+      style={{
+        width: Math.round(paperWidthPx * previewScale),
+        height: Math.round(sheetHeightPx * previewScale),
+      }}
+    >
+      <div
+        className="print-scale-inner origin-top-left"
+        style={{
+          width: paperWidthPx,
+          transform: `scale(${previewScale})`,
+        }}
+      >
+        <div
+          ref={innerSheetRef}
+          className="print-sheet bg-white text-[#0D0D0F] border border-[#CBD5E1] shadow-[0_12px_36px_rgba(0,0,0,0.22)] rounded-[2px] p-5 flex flex-col justify-between"
+          style={{
+            width: paperWidthPx,
+            minHeight: paperMinHeightPx,
+            zoom: printZoom < 1 ? printZoom : undefined,
+          }}
+        >
+          <div ref={contentRef} className="w-full flex flex-col justify-between flex-1">
+            {children}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function PrintStudioPage() {
   const settings = useSettingsStore((s) => s.settings);
   const activeTermId = useSettingsStore((s) => s.activeTermId);
@@ -81,6 +163,7 @@ export function PrintStudioPage() {
   const [axis, setAxis] = useState<AxisMode>('session-x-day');
   const [density, setDensity] = useState<DensityMode>('normal');
   const [scopeFilterId, setScopeFilterId] = useState<string>('');
+  const [customTitle, setCustomTitle] = useState('');
 
   // Toggles
   const [showLogo, setShowLogo] = useState(true);
@@ -88,14 +171,20 @@ export function PrintStudioPage() {
   const [showQr, setShowQr] = useState(true);
   const [showMetrics, setShowMetrics] = useState(true);
   const [showChangesBox, setShowChangesBox] = useState(true);
+  const [showInvigilators, setShowInvigilators] = useState(true);
+  const [showProgramBadge, setShowProgramBadge] = useState(true);
+  const [hideEmptyDates, setHideEmptyDates] = useState(false);
+  const [autoFitOnePage, setAutoFitOnePage] = useState(true);
   const [showRules, setShowRules] = useState(true);
   const [showSignatories, setShowSignatories] = useState(true);
   const [showStudioCredit, setShowStudioCredit] = useState(Boolean(settings?.show_studio_credit_in_docs));
 
-  // DOM Overflow detector
-  const sheetRef = useRef<HTMLDivElement>(null);
-  const [isOverflowing, setIsOverflowing] = useState(false);
-  const [measuredHeight, setMeasuredHeight] = useState(0);
+  // Responsive preview zoom & accurate content height measurement
+  const stageRef = useRef<HTMLDivElement>(null);
+  const matrixContentRef = useRef<HTMLDivElement>(null);
+  const [stageWidth, setStageWidth] = useState(900);
+  const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
+  const [matrixContentHeight, setMatrixContentHeight] = useState(0);
 
   useEffect(() => {
     if (settings) {
@@ -130,38 +219,63 @@ export function PrintStudioPage() {
       .catch(() => setGrid(null));
   }, [selectedDraftId]);
 
-  // Measure DOM overflow against A4 Landscape printable height (~718px at 96dpi with 8mm margins)
+  // Track preview stage width for zero-overflow auto-fit scaling
   useEffect(() => {
-    const el = sheetRef.current;
+    const el = stageRef.current;
     if (!el) return;
-    const check = () => {
-      const h = el.scrollHeight;
-      setMeasuredHeight(h);
-      const limit = template === 'matrix' ? 720 : 1045;
-      setIsOverflowing(template === 'matrix' && h > limit);
-    };
-    check();
-    const obs = new ResizeObserver(check);
+    const update = () => setStageWidth(Math.max(320, el.clientWidth - 32));
+    update();
+    const obs = new ResizeObserver(update);
     obs.observe(el);
     return () => obs.disconnect();
-  }, [grid, template, axis, density, scopeFilterId, showMetrics, showRules, showSignatories, showChangesBox]);
-
-  const allDates = useMemo(() => {
-    if (!grid) return [];
-    const list: string[] = [];
-    const cur = new Date(`${grid.term.start_date}T12:00:00Z`);
-    const last = new Date(`${grid.term.end_date}T12:00:00Z`);
-    let guard = 0;
-    while (cur <= last && guard < 120) {
-      list.push(cur.toISOString().slice(0, 10));
-      cur.setUTCDate(cur.getUTCDate() + 1);
-      guard++;
-    }
-    return list;
   }, [grid]);
+
+  // Measure ACTUAL inner content height of the matrix (not minHeight!) to detect real A4 overflow
+  useEffect(() => {
+    const el = matrixContentRef.current;
+    if (!el || template !== 'matrix') {
+      setMatrixContentHeight(0);
+      return;
+    }
+    const measure = () => {
+      // Sum actual rendered children height (excluding flex spacer)
+      let total = 40; // p-5 top+bottom padding (20px * 2)
+      for (const child of Array.from(el.children)) {
+        const htmlEl = child as HTMLElement;
+        const style = window.getComputedStyle(htmlEl);
+        total +=
+          htmlEl.offsetHeight +
+          parseFloat(style.marginTop || '0') +
+          parseFloat(style.marginBottom || '0');
+      }
+      setMatrixContentHeight(Math.round(total));
+    };
+    const raf = requestAnimationFrame(measure);
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    return () => {
+      cancelAnimationFrame(raf);
+      obs.disconnect();
+    };
+  }, [
+    grid,
+    template,
+    axis,
+    density,
+    scopeFilterId,
+    showHeader,
+    showMetrics,
+    showRules,
+    showSignatories,
+    showChangesBox,
+    showInvigilators,
+    showProgramBadge,
+    hideEmptyDates,
+  ]);
 
   const courseMap = useMemo(() => new Map((grid?.courses || []).map((c) => [c.id, c])), [grid]);
   const programMap = useMemo(() => new Map((grid?.programs || []).map((p) => [p.id, p])), [grid]);
+  const deptMap = useMemo(() => new Map((grid?.departments || []).map((d) => [d.id, d])), [grid]);
   const roomMap = useMemo(() => new Map((grid?.rooms || []).map((r) => [r.id, r])), [grid]);
   const instMap = useMemo(() => new Map((grid?.instructors || []).map((i) => [i.id, i])), [grid]);
 
@@ -182,6 +296,23 @@ export function PrintStudioPage() {
     });
   }, [grid, courseMap, programMap, scopeFilterId, template]);
 
+  const allDates = useMemo(() => {
+    if (!grid) return [];
+    const list: string[] = [];
+    const cur = new Date(`${grid.term.start_date}T12:00:00Z`);
+    const last = new Date(`${grid.term.end_date}T12:00:00Z`);
+    let guard = 0;
+    while (cur <= last && guard < 120) {
+      list.push(cur.toISOString().slice(0, 10));
+      cur.setUTCDate(cur.getUTCDate() + 1);
+      guard++;
+    }
+    if (!hideEmptyDates) return list;
+    const usedDates = new Set(filteredExams.map((e) => e.exam_date));
+    const nonEmpty = list.filter((d) => usedDates.has(d));
+    return nonEmpty.length > 0 ? nonEmpty : list;
+  }, [grid, hideEmptyDates, filteredExams]);
+
   const exportFormattedExcel = async () => {
     if (!grid) return;
     const wb = new ExcelJS.Workbook();
@@ -197,13 +328,13 @@ export function PrintStudioPage() {
       },
     });
 
-    // Title Banner
     ws.mergeCells('A1:G1');
     const titleCell = ws.getCell('A1');
     titleCell.value = safeExcelCell(
-      `${settings?.university_name || 'Çanakkale Onsekiz Mart Üniversitesi'} — ${
-        settings?.institution_name || 'Biga Meslek Yüksekokulu'
-      } (${grid.term.academic_year} ${grid.term.semester} ${grid.term.exam_kind})`
+      customTitle.trim() ||
+        `${settings?.university_name || 'Çanakkale Onsekiz Mart Üniversitesi'} — ${
+          settings?.institution_name || 'Biga Meslek Yüksekokulu'
+        } (${grid.term.academic_year} ${grid.term.semester} ${grid.term.exam_kind})`
     );
     titleCell.font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } };
     titleCell.fill = {
@@ -230,7 +361,6 @@ export function PrintStudioPage() {
     headerRow.height = 22;
 
     const sortedExams = sortExamsChronologically(filteredExams);
-
     sortedExams.forEach((ex, idx) => {
       const c = courseMap.get(ex.course_id);
       if (!c) return;
@@ -238,13 +368,15 @@ export function PrintStudioPage() {
       const rStr = ex.rooms
         .map((r) => `${roomMap.get(r.room_id)?.code || `#${r.room_id}`} (${r.allocated_count})`)
         .join(', ');
-      const invStr = ex.invigilators
-        .map((iv) => {
-          const i = instMap.get(iv.instructor_id);
-          return i ? `${i.title} ${i.full_name}` : '';
-        })
-        .filter(Boolean)
-        .join(', ');
+      const invStr = showInvigilators
+        ? ex.invigilators
+            .map((iv) => {
+              const i = instMap.get(iv.instructor_id);
+              return i ? `${i.title} ${i.full_name}` : '';
+            })
+            .filter(Boolean)
+            .join(', ')
+        : '—';
 
       const row = ws.addRow([
         formatTrDate(ex.exam_date),
@@ -305,8 +437,26 @@ export function PrintStudioPage() {
   const activeDates = getActiveExamDates(grid.term);
   const modifiedExams = filteredExams.filter((e) => e.is_modified);
 
+  const paperW = template === 'matrix' ? A4_LANDSCAPE_W_PX : A4_PORTRAIT_W_PX;
+  const paperH = template === 'matrix' ? A4_LANDSCAPE_H_PX : A4_PORTRAIT_H_PX;
+
+  // Compute responsive preview scale (never overflows right side!)
+  const fitScale = Math.min(1, Math.max(0.45, stageWidth / paperW));
+  const previewScale = zoomMode === 'fit' ? fitScale : zoomMode;
+
+  // Real overflow detection against A4 landscape printable height (740px)
+  const isOverflowing = template === 'matrix' && matrixContentHeight > A4_LANDSCAPE_H_PX + 8;
+  const autoPrintZoom =
+    template === 'matrix' && autoFitOnePage && matrixContentHeight > A4_LANDSCAPE_H_PX
+      ? Math.max(0.65, Number((A4_LANDSCAPE_H_PX / matrixContentHeight).toFixed(3)))
+      : 1;
+
   const densityClass =
-    density === 'compact' ? 'text-[8px] p-1 leading-tight' : density === 'comfortable' ? 'text-[10.5px] p-2' : 'text-[9px] p-1.5 leading-snug';
+    density === 'compact'
+      ? 'text-[8px] p-1 leading-tight'
+      : density === 'comfortable'
+        ? 'text-[10.5px] p-2'
+        : 'text-[9px] p-1.5 leading-snug';
 
   const termLabel = `${grid.term.academic_year} ${grid.term.semester} — ${grid.term.exam_kind}`;
   const docTitleMap: Record<PrintTemplate, string> = {
@@ -315,8 +465,9 @@ export function PrintStudioPage() {
     instructor: 'ÖĞRETİM ELEMANI GÖREV ÇİZELGESİ',
     room: 'SINAV SALONU KAPI PROGRAMI',
   };
+  const resolvedDocTitle = customTitle.trim() || docTitleMap[template];
 
-  // Build grouped pages for templates 2, 3, 4 (each group gets its own complete A4 sheet!)
+  // Grouped A4 portrait pages for templates 2, 3, 4
   const groupedSheets: Array<{ title: string; subtitle: string; items: HydratedExam[] }> = [];
   if (template === 'program') {
     for (const p of grid.programs) {
@@ -366,9 +517,11 @@ export function PrintStudioPage() {
     }
   }
 
+  const totalPages = template === 'matrix' ? 1 : Math.max(1, groupedSheets.length);
+
   return (
     <div className="print-layout-grid grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-      {/* Dynamic @page Orientation Rule (Landscape for Matrix, Portrait for Program/Instructor/Room) */}
+      {/* Dynamic @page Orientation Rule */}
       <style media="print">{`
         @page {
           size: A4 ${template === 'matrix' ? 'landscape' : 'portrait'};
@@ -381,7 +534,7 @@ export function PrintStudioPage() {
         <div>
           <h1 className="text-[17px] font-bold">Baskı & Tasarım Stüdyosu</h1>
           <p className="text-[11px] text-[var(--text-secondary)]">
-            A4 {template === 'matrix' ? 'Yatay (297×210mm)' : 'Dikey (210×297mm)'} vektörel PDF ve biçimli Excel çıktısı.
+            A4 {template === 'matrix' ? 'Yatay (297×210 mm)' : 'Dikey (210×297 mm)'} vektörel PDF ve biçimli Excel çıktısı.
           </p>
         </div>
 
@@ -408,6 +561,7 @@ export function PrintStudioPage() {
               onChange={(e) => {
                 setTemplate(e.target.value as PrintTemplate);
                 setScopeFilterId('');
+                setZoomMode('fit');
               }}
               className="input-field w-full h-8 px-2"
             >
@@ -494,7 +648,6 @@ export function PrintStudioPage() {
             </div>
           </div>
 
-          {/* Partial Scope Filter */}
           <div>
             <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">Kısmi Çıktı Filtresi</label>
             <select
@@ -530,6 +683,19 @@ export function PrintStudioPage() {
             </select>
           </div>
 
+          <div>
+            <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+              Özel Belge Başlığı (İsteğe Bağlı)
+            </label>
+            <input
+              type="text"
+              value={customTitle}
+              onChange={(e) => setCustomTitle(e.target.value)}
+              placeholder={docTitleMap[template]}
+              className="input-field w-full h-8 px-2.5 text-[11.5px]"
+            />
+          </div>
+
           {/* Toggles */}
           <div className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5">
             {(
@@ -538,6 +704,14 @@ export function PrintStudioPage() {
                 ['Üst Antet & Kimlik', showHeader, setShowHeader],
                 ['QR Kod (Canlı Portal)', showQr, setShowQr],
                 ['Özet Metrik Kutuları', showMetrics, setShowMetrics],
+                ['Gözetmen İsimleri', showInvigilators, setShowInvigilators],
+                ...(template === 'matrix'
+                  ? ([
+                      ['Program Kodu Rozeti', showProgramBadge, setShowProgramBadge],
+                      ['Boş Günleri Gizle', hideEmptyDates, setHideEmptyDates],
+                      ['Tek A4 Sayfaya Sığdır', autoFitOnePage, setAutoFitOnePage],
+                    ] as Array<[string, boolean, (v: boolean) => void]>)
+                  : []),
                 ['Değişiklik Kutusu', showChangesBox, setShowChangesBox],
                 ['Sınav Kuralları', showRules, setShowRules],
                 ['İmza Bloğu', showSignatories, setShowSignatories],
@@ -552,15 +726,24 @@ export function PrintStudioPage() {
           </div>
         </div>
 
-        {/* Overflow Warning */}
-        {isOverflowing && (
-          <div className="p-2.5 rounded-lg bg-[var(--semantic-warning-bg)] text-[var(--semantic-warning)] text-[11px] flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>
-              Tek A4 yatay yüksekliği aşılıyor ({measuredHeight}px). Yoğunluğu <strong>Sıkı</strong> yapabilir veya
-              bölüm filtresi seçebilirsiniz.
-            </span>
-          </div>
+        {/* Accurate A4 Fit Status */}
+        {template === 'matrix' && (
+          isOverflowing ? (
+            <div className="p-2.5 rounded-lg bg-[var(--semantic-warning-bg)] text-[var(--semantic-warning)] text-[11px] flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                İçerik yüksekliği A4 yatay sınırını ({A4_LANDSCAPE_H_PX}px) aşıyor ({matrixContentHeight}px).{' '}
+                {autoFitOnePage
+                  ? `Otomatik ölçekleme (%${Math.round(autoPrintZoom * 100)}) ile tek A4 sayfasına sığdırıldı.`
+                  : 'Tek A4 Sayfaya Sığdır veya Sıkı yoğunluk açabilirsiniz.'}
+              </span>
+            </div>
+          ) : (
+            <div className="p-2.5 rounded-lg bg-[var(--semantic-success-bg)] text-[var(--semantic-success)] text-[11px] flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Tek A4 yatay sayfasına tam sığıyor ({matrixContentHeight || '—'}px / {A4_LANDSCAPE_H_PX}px).</span>
+            </div>
+          )
         )}
 
         {/* Export Buttons */}
@@ -584,286 +767,371 @@ export function PrintStudioPage() {
         </div>
       </div>
 
-      {/* Right Live Shadowed A4 Paper Preview */}
-      <div className="print-preview-host xl:col-span-9 overflow-x-auto pb-6 space-y-6">
-        {/* TEMPLATE 1: A4 LANDSCAPE MATRIX */}
-        {template === 'matrix' && (
-          <div
-            ref={sheetRef}
-            className="print-sheet mx-auto bg-white text-[#0D0D0F] border border-[#CBD5E1] shadow-lg p-5"
-            style={{ width: '283mm', minHeight: '196mm' }}
-          >
-            {showHeader && (
-              <DocumentHeader
-                theme={docTheme}
-                universityName={settings?.university_name || 'Çanakkale Onsekiz Mart Üniversitesi'}
-                institutionName={settings?.institution_name || 'Biga Meslek Yüksekokulu'}
-                documentTitle={docTitleMap.matrix}
-                termLabel={termLabel}
-                versionLabel={grid.draft.version_label}
-                publicCode={grid.draft.public_code}
-                showLogo={showLogo}
-                showQr={showQr}
-              />
-            )}
+      {/* Right Preview Stage with Auto-Fit Scaling & Zoom Toolbar */}
+      <div className="print-preview-host xl:col-span-9 space-y-3 min-w-0">
+        {/* Preview Stage Toolbar (hidden on print) */}
+        <div className="no-print surface-card px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+          <div className="flex items-center gap-2 tabular-nums">
+            <span className="px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] font-semibold">
+              {template === 'matrix' ? 'A4 Yatay • 297×210 mm' : 'A4 Dikey • 210×297 mm'}
+            </span>
+            <span className="text-[var(--text-secondary)]">
+              {totalPages} Sayfa • {filteredExams.length} Sınav
+            </span>
+          </div>
 
-            {showMetrics && (
-              <div className="grid grid-cols-4 gap-2 mb-3 tabular-nums">
-                {[
-                  ['Toplam Sınav', String(filteredExams.length)],
-                  ['Sınav Günü', String(activeDates.length)],
-                  ['Kullanılan Salon', String(new Set(filteredExams.flatMap((e) => e.rooms.map((r) => r.room_id))).size)],
-                  ['Görevli Hoca', String(new Set(filteredExams.flatMap((e) => e.invigilators.map((i) => i.instructor_id))).size)],
-                ].map(([lbl, val]) => (
-                  <div
-                    key={lbl}
-                    className="px-2.5 py-1.5 rounded border"
-                    style={{ borderColor: pal.borderColor, backgroundColor: pal.subtleBg }}
-                  >
-                    <div className="text-[8px] uppercase tracking-wider text-[#64748B] font-semibold">{lbl}</div>
-                    <div className="text-[14px] font-bold" style={{ color: pal.accentText }}>
-                      {val}
-                    </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setZoomMode('fit')}
+              className={`h-7 px-2.5 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                zoomMode === 'fit'
+                  ? 'bg-[#CCFF00] text-black border-black/20'
+                  : 'border-[var(--border-hairline)] hover:bg-[var(--bg-subtle)]'
+              }`}
+            >
+              <Maximize2 className="w-3 h-3" />
+              Ekrana Sığdır
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomMode((z) => Math.max(0.45, Number(((z === 'fit' ? fitScale : z) - 0.1).toFixed(2))))}
+              title="Uzaklaştır"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-[var(--border-hairline)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="w-12 text-center font-mono text-[11px] tabular-nums">
+              %{Math.round(previewScale * 100)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setZoomMode((z) => Math.min(1.25, Number(((z === 'fit' ? fitScale : z) + 0.1).toFixed(2))))}
+              title="Yakınlaştır"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-[var(--border-hairline)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Drafting Canvas Stage */}
+        <div
+          ref={stageRef}
+          className="print-preview-host rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 p-4 overflow-x-auto space-y-6"
+        >
+          {/* TEMPLATE 1: A4 LANDSCAPE MATRIX */}
+          {template === 'matrix' && (
+            <ScaledPaperSheet
+              paperWidthPx={paperW}
+              paperMinHeightPx={paperH}
+              previewScale={previewScale}
+              printZoom={autoPrintZoom}
+              contentRef={matrixContentRef}
+            >
+              <div>
+                {showHeader && (
+                  <DocumentHeader
+                    theme={docTheme}
+                    universityName={settings?.university_name || 'Çanakkale Onsekiz Mart Üniversitesi'}
+                    institutionName={settings?.institution_name || 'Biga Meslek Yüksekokulu'}
+                    documentTitle={resolvedDocTitle}
+                    termLabel={termLabel}
+                    versionLabel={grid.draft.version_label}
+                    publicCode={grid.draft.public_code}
+                    showLogo={showLogo}
+                    showQr={showQr}
+                  />
+                )}
+
+                {showMetrics && (
+                  <div className="grid grid-cols-4 gap-2 mb-2.5 tabular-nums">
+                    {[
+                      ['Toplam Sınav', String(filteredExams.length)],
+                      ['Sınav Günü', String(activeDates.length)],
+                      [
+                        'Kullanılan Salon',
+                        String(new Set(filteredExams.flatMap((e) => e.rooms.map((r) => r.room_id))).size),
+                      ],
+                      [
+                        'Görevli Hoca',
+                        String(new Set(filteredExams.flatMap((e) => e.invigilators.map((i) => i.instructor_id))).size),
+                      ],
+                    ].map(([lbl, val]) => (
+                      <div
+                        key={lbl}
+                        className="px-2.5 py-1.5 rounded border"
+                        style={{ borderColor: pal.borderColor, backgroundColor: pal.subtleBg }}
+                      >
+                        <div className="text-[7.5px] uppercase tracking-wider text-[#64748B] font-semibold">{lbl}</div>
+                        <div className="text-[13.5px] font-bold" style={{ color: pal.accentText }}>
+                          {val}
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
+                )}
 
-            {showChangesBox && modifiedExams.length > 0 && (
-              <div
-                className="mb-3 p-2 rounded border text-[9px]"
-                style={{ borderColor: '#D97706', backgroundColor: '#FFFBEB', color: '#92400E' }}
-              >
-                <strong>Son Revizyonlar ({modifiedExams.length}):</strong>{' '}
-                {modifiedExams
-                  .map((ex) => {
-                    const c = courseMap.get(ex.course_id);
-                    return `${c?.code} (${formatTrDate(ex.exam_date)} ${ex.start_time})`;
-                  })
-                  .join(' • ')}
-              </div>
-            )}
-
-            <table className="print-table-fixed">
-              <thead>
-                <tr style={{ backgroundColor: pal.headerBg, color: pal.headerText }}>
-                  <th
-                    className={`${densityClass} border text-center font-bold`}
-                    style={{ borderColor: pal.borderColor, width: axis === 'session-x-day' ? '52px' : '74px' }}
+                {showChangesBox && modifiedExams.length > 0 && (
+                  <div
+                    className="mb-2.5 p-2 rounded border text-[8.5px]"
+                    style={{ borderColor: '#D97706', backgroundColor: '#FFFBEB', color: '#92400E' }}
                   >
-                    {axis === 'session-x-day' ? 'Seans' : 'Tarih'}
-                  </th>
-                  {(axis === 'session-x-day' ? allDates : grid.term.session_times).map((col) => (
-                    <th
-                      key={col}
-                      className={`${densityClass} border text-center font-bold tabular-nums`}
-                      style={{ borderColor: pal.borderColor }}
-                    >
-                      {axis === 'session-x-day' ? formatTrDayHeader(col) : col}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {(axis === 'session-x-day' ? grid.term.session_times : allDates).map((rowKey) => (
-                  <tr key={rowKey}>
-                    <td
-                      className={`${densityClass} border font-mono font-bold text-center tabular-nums`}
-                      style={{ borderColor: pal.borderColor, backgroundColor: pal.subtleBg }}
-                    >
-                      {axis === 'session-x-day' ? rowKey : formatTrDayHeader(rowKey)}
-                    </td>
-                    {(axis === 'session-x-day' ? allDates : grid.term.session_times).map((colKey) => {
-                      const date = axis === 'session-x-day' ? colKey : rowKey;
-                      const session = axis === 'session-x-day' ? rowKey : colKey;
-                      if (excludedSet.has(date)) {
-                        return (
-                          <td
-                            key={colKey}
-                            className={`${densityClass} border print-holiday-hatch text-center text-[#64748B]`}
-                            style={{ borderColor: pal.borderColor }}
-                          >
-                            Tatil
-                          </td>
-                        );
-                      }
-                      const cellExams = filteredExams.filter(
-                        (e) => e.exam_date === date && e.start_time === session
-                      );
-                      return (
-                        <td
-                          key={colKey}
-                          className={`${densityClass} border align-top`}
+                    <strong>Son Revizyonlar ({modifiedExams.length}):</strong>{' '}
+                    {modifiedExams
+                      .map((ex) => {
+                        const c = courseMap.get(ex.course_id);
+                        return `${c?.code} (${formatTrDate(ex.exam_date)} ${ex.start_time})`;
+                      })
+                      .join(' • ')}
+                  </div>
+                )}
+
+                <table className="print-table-fixed">
+                  <thead>
+                    <tr style={{ backgroundColor: pal.headerBg, color: pal.headerText }}>
+                      <th
+                        className={`${densityClass} border text-center font-bold`}
+                        style={{ borderColor: pal.borderColor, width: axis === 'session-x-day' ? '50px' : '74px' }}
+                      >
+                        {axis === 'session-x-day' ? 'Seans' : 'Tarih'}
+                      </th>
+                      {(axis === 'session-x-day' ? allDates : grid.term.session_times).map((col) => (
+                        <th
+                          key={col}
+                          className={`${densityClass} border text-center font-bold tabular-nums`}
                           style={{ borderColor: pal.borderColor }}
                         >
-                          <div className="space-y-1">
-                            {cellExams.map((ex) => {
-                              const c = courseMap.get(ex.course_id);
-                              if (!c) return null;
-                              const rStr = ex.rooms
-                                .map((r) => roomMap.get(r.room_id)?.code)
-                                .filter(Boolean)
-                                .join('+');
-                              const invStr = ex.invigilators
-                                .map((iv) => instMap.get(iv.instructor_id)?.full_name)
-                                .filter(Boolean)
-                                .join(', ');
-                              return (
-                                <div
-                                  key={ex.id}
-                                  className="p-1 rounded border"
-                                  style={{
-                                    borderColor: ex.is_modified ? '#D97706' : pal.borderColor,
-                                    backgroundColor: ex.is_modified ? '#FFFBEB' : '#FFFFFF',
-                                  }}
-                                >
-                                  <div className="font-bold leading-tight">
-                                    {c.code} {c.name}
-                                  </div>
-                                  <div className="text-[#475569] tabular-nums">
-                                    {ex.start_time} • {ex.duration_min} dk • {EXAM_TYPE_LABELS[c.exam_type]}
-                                  </div>
-                                  <div className="text-[#334155]">
-                                    {rStr || '—'}
-                                    {invStr ? ` | ${invStr}` : ''}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
+                          {axis === 'session-x-day' ? formatTrDayHeader(col) : col}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(axis === 'session-x-day' ? grid.term.session_times : allDates).map((rowKey) => (
+                      <tr key={rowKey}>
+                        <td
+                          className={`${densityClass} border font-mono font-bold text-center tabular-nums`}
+                          style={{ borderColor: pal.borderColor, backgroundColor: pal.subtleBg }}
+                        >
+                          {axis === 'session-x-day' ? rowKey : formatTrDayHeader(rowKey)}
                         </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-
-            <DocumentFooter
-              theme={docTheme}
-              rulesText={settings?.default_rules_text}
-              signatories={settings?.signatories}
-              showRules={showRules}
-              showSignatories={showSignatories}
-              showStudioCredit={showStudioCredit}
-              pageLabel="Sayfa 1 / 1"
-            />
-          </div>
-        )}
-
-        {/* TEMPLATES 2, 3, 4: ONE FULL A4 PORTRAIT SHEET PER GROUP */}
-        {template !== 'matrix' &&
-          (groupedSheets.length === 0 ? (
-            <div className="surface-card p-10 text-center text-[13px] text-[var(--text-secondary)]">
-              Seçilen filtreye uygun yerleştirilmiş sınav bulunamadı.
-            </div>
-          ) : (
-            groupedSheets.map((grp, gIdx) => (
-              <div
-                key={grp.title}
-                className={`print-sheet mx-auto bg-white text-[#0D0D0F] border border-[#CBD5E1] shadow-lg p-6 flex flex-col justify-between ${
-                  gIdx < groupedSheets.length - 1 ? 'print-page-break' : ''
-                }`}
-                style={{ width: '190mm', minHeight: '277mm' }}
-              >
-                <div>
-                  {showHeader && (
-                    <DocumentHeader
-                      theme={docTheme}
-                      universityName={settings?.university_name || 'Çanakkale Onsekiz Mart Üniversitesi'}
-                      institutionName={settings?.institution_name || 'Biga Meslek Yüksekokulu'}
-                      documentTitle={docTitleMap[template]}
-                      subtitle={`${grp.title} • ${grp.subtitle}`}
-                      termLabel={termLabel}
-                      versionLabel={grid.draft.version_label}
-                      publicCode={grid.draft.public_code}
-                      showLogo={showLogo}
-                      showQr={showQr}
-                    />
-                  )}
-
-                  <div
-                    className="px-3 py-1.5 font-bold text-[11px] mb-2 rounded-t"
-                    style={{ backgroundColor: pal.headerBg, color: pal.headerText }}
-                  >
-                    {grp.title}
-                  </div>
-
-                  <table className="print-table-fixed">
-                    <colgroup>
-                      <col style={{ width: '18%' }} />
-                      <col style={{ width: '33%' }} />
-                      <col style={{ width: '14%' }} />
-                      <col style={{ width: '15%' }} />
-                      <col style={{ width: '20%' }} />
-                    </colgroup>
-                    <thead>
-                      <tr style={{ backgroundColor: pal.subtleBg }}>
-                        <th className={`${densityClass} border text-left`} style={{ borderColor: pal.borderColor }}>
-                          Tarih / Saat
-                        </th>
-                        <th className={`${densityClass} border text-left`} style={{ borderColor: pal.borderColor }}>
-                          Ders
-                        </th>
-                        <th className={`${densityClass} border text-left`} style={{ borderColor: pal.borderColor }}>
-                          Süre / Tür
-                        </th>
-                        <th className={`${densityClass} border text-left`} style={{ borderColor: pal.borderColor }}>
-                          Salon
-                        </th>
-                        <th className={`${densityClass} border text-left`} style={{ borderColor: pal.borderColor }}>
-                          Gözetmen
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {grp.items.map((ex) => {
-                        const c = courseMap.get(ex.course_id);
-                        return (
-                          <tr key={ex.id}>
+                        {(axis === 'session-x-day' ? allDates : grid.term.session_times).map((colKey) => {
+                          const date = axis === 'session-x-day' ? colKey : rowKey;
+                          const session = axis === 'session-x-day' ? rowKey : colKey;
+                          if (excludedSet.has(date)) {
+                            return (
+                              <td
+                                key={colKey}
+                                className={`${densityClass} border print-holiday-hatch text-center text-[#64748B]`}
+                                style={{ borderColor: pal.borderColor }}
+                              >
+                                Tatil
+                              </td>
+                            );
+                          }
+                          const cellExams = filteredExams.filter(
+                            (e) => e.exam_date === date && e.start_time === session
+                          );
+                          return (
                             <td
-                              className={`${densityClass} border font-mono tabular-nums`}
+                              key={colKey}
+                              className={`${densityClass} border align-top`}
                               style={{ borderColor: pal.borderColor }}
                             >
-                              {formatTrDate(ex.exam_date)} {ex.start_time}
+                              <div className="space-y-1">
+                                {cellExams.map((ex) => {
+                                  const c = courseMap.get(ex.course_id);
+                                  if (!c) return null;
+                                  const prog = programMap.get(c.program_id);
+                                  const deptColor =
+                                    docTheme === 'mono'
+                                      ? '#000000'
+                                      : (prog && deptMap.get(prog.department_id)?.color_hex) || pal.topStripe;
+                                  const rStr = ex.rooms
+                                    .map((r) => roomMap.get(r.room_id)?.code)
+                                    .filter(Boolean)
+                                    .join('+');
+                                  const invStr = showInvigilators
+                                    ? ex.invigilators
+                                        .map((iv) => instMap.get(iv.instructor_id)?.full_name)
+                                        .filter(Boolean)
+                                        .join(', ')
+                                    : '';
+                                  return (
+                                    <div
+                                      key={ex.id}
+                                      className="p-1 rounded border"
+                                      style={{
+                                        borderColor: ex.is_modified ? '#D97706' : pal.borderColor,
+                                        borderLeftWidth: '3px',
+                                        borderLeftColor: ex.is_modified ? '#D97706' : deptColor,
+                                        backgroundColor: ex.is_modified ? '#FFFBEB' : '#FFFFFF',
+                                      }}
+                                    >
+                                      <div className="flex items-start justify-between gap-1">
+                                        <span className="font-bold leading-tight">
+                                          {c.code} {c.name}
+                                        </span>
+                                        {showProgramBadge && prog && (
+                                          <span
+                                            className="px-1 rounded text-[7px] font-mono font-bold shrink-0"
+                                            style={{ backgroundColor: pal.subtleBg, color: pal.accentText }}
+                                          >
+                                            {prog.code}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[#475569] tabular-nums">
+                                        {ex.start_time} • {ex.duration_min} dk • {EXAM_TYPE_LABELS[c.exam_type]}
+                                      </div>
+                                      <div className="text-[#334155]">
+                                        {rStr || '—'}
+                                        {invStr ? ` | ${invStr}` : ''}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             </td>
-                            <td className={`${densityClass} border font-semibold`} style={{ borderColor: pal.borderColor }}>
-                              {c?.code} — {c?.name}
-                            </td>
-                            <td className={`${densityClass} border tabular-nums`} style={{ borderColor: pal.borderColor }}>
-                              {ex.duration_min} dk / {c ? EXAM_TYPE_LABELS[c.exam_type] : ''}
-                            </td>
-                            <td className={`${densityClass} border`} style={{ borderColor: pal.borderColor }}>
-                              {ex.rooms
-                                .map((a) => roomMap.get(a.room_id)?.code)
-                                .filter(Boolean)
-                                .join(', ') || '—'}
-                            </td>
-                            <td className={`${densityClass} border`} style={{ borderColor: pal.borderColor }}>
-                              {ex.invigilators
-                                .map((iv) => instMap.get(iv.instructor_id)?.full_name)
-                                .filter(Boolean)
-                                .join(', ') || '—'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                <DocumentFooter
-                  theme={docTheme}
-                  rulesText={settings?.default_rules_text}
-                  signatories={settings?.signatories}
-                  showRules={showRules}
-                  showSignatories={showSignatories}
-                  showStudioCredit={showStudioCredit}
-                  pageLabel={`Sayfa ${gIdx + 1} / ${groupedSheets.length}`}
-                />
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-            ))
-          ))}
+
+              <DocumentFooter
+                theme={docTheme}
+                rulesText={settings?.default_rules_text}
+                signatories={settings?.signatories}
+                showRules={showRules}
+                showSignatories={showSignatories}
+                showStudioCredit={showStudioCredit}
+                pageLabel="Sayfa 1 / 1"
+              />
+            </ScaledPaperSheet>
+          )}
+
+          {/* TEMPLATES 2, 3, 4: ONE FULL A4 PORTRAIT SHEET PER GROUP */}
+          {template !== 'matrix' &&
+            (groupedSheets.length === 0 ? (
+              <div className="surface-card p-10 text-center text-[13px] text-[var(--text-secondary)]">
+                Seçilen filtreye uygun yerleştirilmiş sınav bulunamadı.
+              </div>
+            ) : (
+              groupedSheets.map((grp, gIdx) => (
+                <ScaledPaperSheet
+                  key={grp.title}
+                  paperWidthPx={paperW}
+                  paperMinHeightPx={paperH}
+                  previewScale={previewScale}
+                  pageBreakAfter={gIdx < groupedSheets.length - 1}
+                >
+                  <div>
+                    {showHeader && (
+                      <DocumentHeader
+                        theme={docTheme}
+                        universityName={settings?.university_name || 'Çanakkale Onsekiz Mart Üniversitesi'}
+                        institutionName={settings?.institution_name || 'Biga Meslek Yüksekokulu'}
+                        documentTitle={resolvedDocTitle}
+                        subtitle={`${grp.title} • ${grp.subtitle}`}
+                        termLabel={termLabel}
+                        versionLabel={grid.draft.version_label}
+                        publicCode={grid.draft.public_code}
+                        showLogo={showLogo}
+                        showQr={showQr}
+                      />
+                    )}
+
+                    <div
+                      className="px-3 py-1.5 font-bold text-[11px] mb-2 rounded-t"
+                      style={{ backgroundColor: pal.headerBg, color: pal.headerText }}
+                    >
+                      {grp.title}
+                    </div>
+
+                    <table className="print-table-fixed">
+                      <colgroup>
+                        <col style={{ width: '18%' }} />
+                        <col style={{ width: showInvigilators ? '33%' : '45%' }} />
+                        <col style={{ width: '15%' }} />
+                        <col style={{ width: showInvigilators ? '15%' : '22%' }} />
+                        {showInvigilators && <col style={{ width: '19%' }} />}
+                      </colgroup>
+                      <thead>
+                        <tr style={{ backgroundColor: pal.subtleBg }}>
+                          <th className={`${densityClass} border text-left`} style={{ borderColor: pal.borderColor }}>
+                            Tarih / Saat
+                          </th>
+                          <th className={`${densityClass} border text-left`} style={{ borderColor: pal.borderColor }}>
+                            Ders
+                          </th>
+                          <th className={`${densityClass} border text-left`} style={{ borderColor: pal.borderColor }}>
+                            Süre / Tür
+                          </th>
+                          <th className={`${densityClass} border text-left`} style={{ borderColor: pal.borderColor }}>
+                            Salon
+                          </th>
+                          {showInvigilators && (
+                            <th className={`${densityClass} border text-left`} style={{ borderColor: pal.borderColor }}>
+                              Gözetmen
+                            </th>
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {grp.items.map((ex) => {
+                          const c = courseMap.get(ex.course_id);
+                          return (
+                            <tr key={ex.id}>
+                              <td
+                                className={`${densityClass} border font-mono tabular-nums`}
+                                style={{ borderColor: pal.borderColor }}
+                              >
+                                {formatTrDate(ex.exam_date)} {ex.start_time}
+                              </td>
+                              <td className={`${densityClass} border font-semibold`} style={{ borderColor: pal.borderColor }}>
+                                {c?.code} — {c?.name}
+                              </td>
+                              <td className={`${densityClass} border tabular-nums`} style={{ borderColor: pal.borderColor }}>
+                                {ex.duration_min} dk / {c ? EXAM_TYPE_LABELS[c.exam_type] : ''}
+                              </td>
+                              <td className={`${densityClass} border`} style={{ borderColor: pal.borderColor }}>
+                                {ex.rooms
+                                  .map((a) => roomMap.get(a.room_id)?.code)
+                                  .filter(Boolean)
+                                  .join(', ') || '—'}
+                              </td>
+                              {showInvigilators && (
+                                <td className={`${densityClass} border`} style={{ borderColor: pal.borderColor }}>
+                                  {ex.invigilators
+                                    .map((iv) => instMap.get(iv.instructor_id)?.full_name)
+                                    .filter(Boolean)
+                                    .join(', ') || '—'}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <DocumentFooter
+                    theme={docTheme}
+                    rulesText={settings?.default_rules_text}
+                    signatories={settings?.signatories}
+                    showRules={showRules}
+                    showSignatories={showSignatories}
+                    showStudioCredit={showStudioCredit}
+                    pageLabel={`Sayfa ${gIdx + 1} / ${groupedSheets.length}`}
+                  />
+                </ScaledPaperSheet>
+              ))
+            ))}
+        </div>
       </div>
     </div>
   );

@@ -8,14 +8,12 @@ import {
   Calendar,
   CalendarClock,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
   ClipboardCheck,
   FileSpreadsheet,
   FileText,
-  FolderKanban,
   KeyRound,
   LayoutDashboard,
   LayoutGrid,
@@ -40,25 +38,56 @@ import { useAuthStore } from '../store/authStore';
 import { useThemeStore } from '../store/themeStore';
 import { useSettingsStore } from '../store/settingsStore';
 
-interface SubItem {
+interface NavItem {
   to: string;
   label: string;
   icon: typeof LayoutDashboard;
+  end?: boolean;
 }
 
-const CORE_DEFINITIONS_ITEMS: SubItem[] = [
-  { to: '/bolumler', label: 'Bölümler & Programlar', icon: Building2 },
-  { to: '/hocalar', label: 'Öğretim Elemanları', icon: Users },
-  { to: '/dersler', label: 'Dersler', icon: BookOpen },
-  { to: '/derslikler', label: 'Derslikler', icon: LayoutGrid },
+interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: 'Çalışma Alanı',
+    items: [{ to: '/', label: 'Genel Bakış', icon: LayoutDashboard, end: true }],
+  },
+  {
+    label: 'Temel Tanımlar',
+    items: [
+      { to: '/bolumler', label: 'Bölümler', icon: Building2 },
+      { to: '/hocalar', label: 'Öğretim Elemanları', icon: Users },
+      { to: '/dersler', label: 'Dersler', icon: BookOpen },
+      { to: '/derslikler', label: 'Derslikler', icon: LayoutGrid },
+    ],
+  },
+  {
+    label: 'Planlama',
+    items: [
+      { to: '/takvim', label: 'Takvim', icon: Calendar },
+      { to: '/studyo', label: 'Sınav Stüdyosu', icon: CalendarClock },
+      { to: '/gozetmenler', label: 'Gözetmen', icon: UserCheck },
+      { to: '/ders-programi', label: 'Haftalık Program', icon: FileSpreadsheet },
+    ],
+  },
+  {
+    label: 'Çıktı & Evrak',
+    items: [
+      { to: '/baski', label: 'Baskı Stüdyosu', icon: Printer },
+      { to: '/evraklar', label: 'Sınav Evrakları', icon: FileText },
+      { to: '/takip', label: 'Evrak & Not Takibi', icon: ClipboardCheck },
+    ],
+  },
+  {
+    label: 'Sistem',
+    items: [{ to: '/ayarlar', label: 'Ayarlar', icon: Settings }],
+  },
 ];
 
-const OUTPUT_DOCS_ITEMS: SubItem[] = [
-  { to: '/baski', label: 'Baskı Stüdyosu', icon: Printer },
-  { to: '/evraklar', label: 'Sınav Evrakları', icon: FileText },
-  { to: '/takip', label: 'Evrak & Not Takibi', icon: ClipboardCheck },
-  { to: '/ders-programi', label: 'Haftalık Program', icon: FileSpreadsheet },
-];
+const FLAT_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
 const AVATAR_PALETTE = ['#CCFF00', '#F59E0B', '#6366F1', '#38BDF8', '#10B981', '#EC4899'];
 
@@ -75,7 +104,7 @@ function formatShortTime(ts: string): string {
   return m ? m[0] : ts.slice(0, 10);
 }
 
-/** Floating right-side pill tooltip for collapsed icon rail (matches Video 1) */
+/** Floating right-side pill tooltip for collapsed icon rail */
 function RailTooltip({
   label,
   badge,
@@ -125,11 +154,7 @@ export function AppShell() {
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-
-  // Video 1 interactions: drill-down activity panel + collapsible tree accordions + profile popover
   const [sidebarView, setSidebarView] = useState<'main' | 'activity'>('main');
-  const [openDefs, setOpenDefs] = useState(true);
-  const [openDocs, setOpenDocs] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileRef = useRef<HTMLDivElement>(null);
 
@@ -138,21 +163,10 @@ export function AppShell() {
     fetchTerms().then(() => fetchLiveStatus());
   }, [fetchSettings, fetchTerms, fetchLiveStatus]);
 
-  // Refresh live conflict counter when navigating between pages
   useEffect(() => {
     fetchLiveStatus();
     setMobileOpen(false);
   }, [location.pathname, fetchLiveStatus]);
-
-  // Auto-open matching accordion if current route is inside it
-  useEffect(() => {
-    if (CORE_DEFINITIONS_ITEMS.some((i) => location.pathname.startsWith(i.to))) {
-      setOpenDefs(true);
-    }
-    if (OUTPUT_DOCS_ITEMS.some((i) => location.pathname.startsWith(i.to))) {
-      setOpenDocs(true);
-    }
-  }, [location.pathname]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -185,20 +199,11 @@ export function AppShell() {
     navigate('/giris', { replace: true });
   };
 
-  const openActivityPanel = () => {
-    if (sidebarCollapsed) {
-      toggleSidebar();
-    }
-    setSidebarView('activity');
-  };
-
-  const isDefsActive = CORE_DEFINITIONS_ITEMS.some((i) => location.pathname.startsWith(i.to));
-  const isDocsActive = OUTPUT_DOCS_ITEMS.some((i) => location.pathname.startsWith(i.to));
   const totalAlerts = conflictsCount + warningsCount;
 
   const renderSidebarInner = (collapsed: boolean) => (
     <div className="relative flex flex-col h-full select-none">
-      {/* Circular Edge Collapse/Expand Chevron Button (Video 1: right edge, white circle + tooltip) */}
+      {/* Circular Edge Collapse/Expand Chevron Button */}
       <div className="hidden lg:block absolute -right-3 top-6 z-40 group/edge">
         <button
           type="button"
@@ -216,128 +221,86 @@ export function AppShell() {
         </div>
       </div>
 
-      {/* ================= COLLAPSED ICON RAIL (Video 1: 00:00–00:02 & 00:12–00:13) ================= */}
+      {/* ================= COLLAPSED ICON RAIL ================= */}
       {collapsed ? (
-        <div className="flex flex-col items-center h-full py-4 px-2 gap-2.5">
-          {/* Top Brand Logo in Lime Glow Badge */}
+        <div className="flex flex-col items-center h-full py-3.5 px-2 gap-2">
           <RailTooltip label={settings?.institution_name || 'Biga MYO'}>
             <button
               type="button"
               onClick={() => navigate('/')}
-              className="w-10 h-10 rounded-full bg-[#CCFF00] p-1 flex items-center justify-center shadow-[0_0_20px_rgba(204,255,0,0.35)] hover:scale-105 transition-transform cursor-pointer"
+              className="w-10 h-10 rounded-full bg-[#CCFF00] p-1 flex items-center justify-center shadow-[0_0_20px_rgba(204,255,0,0.35)] hover:scale-105 transition-transform cursor-pointer shrink-0"
             >
               <BrandLogo variant="mark" size={32} className="rounded-full" />
             </button>
           </RailTooltip>
 
-          {/* Search Icon Circle */}
           <RailTooltip label="Hızlı Arama" badge="Ctrl+K">
             <button
               type="button"
               onClick={() => setQuickSearchOpen(true)}
-              className="w-10 h-10 rounded-full glass-input-pill flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:scale-105 transition-all cursor-pointer"
+              className="w-9 h-9 rounded-full glass-input-pill flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:scale-105 transition-all cursor-pointer shrink-0"
             >
               <Search className="w-4 h-4" />
             </button>
           </RailTooltip>
 
-          <div className="w-6 h-px bg-[var(--border-hairline)] opacity-70 my-0.5" />
+          <div className="w-6 h-px bg-white/20 dark:bg-white/15 shrink-0" />
 
-          {/* Main Rail Icons */}
-          <div className="flex-1 flex flex-col items-center gap-1.5 overflow-y-auto glass-scrollbar py-0.5">
-            {[
-              { to: '/', label: 'Genel Bakış', icon: LayoutDashboard, end: true },
-              {
-                to: '/studyo',
-                label: 'Sınav Stüdyosu',
-                icon: CalendarClock,
-                dot: conflictsCount > 0 || warningsCount > 0,
-                badge: conflictsCount > 0 ? conflictsCount : undefined,
-              },
-              { to: '/gozetmenler', label: 'Gözetmen & Yük', icon: UserCheck },
-              { to: '/takvim', label: 'Akademik Takvim', icon: Calendar, dot: terms.length > 0 },
-            ].map((item) => {
+          <div className="flex-1 flex flex-col items-center gap-1 overflow-y-auto glass-scrollbar py-0.5 w-full">
+            {FLAT_NAV_ITEMS.map((item) => {
               const Icon = item.icon;
+              const hasConflict = item.to === '/studyo' && conflictsCount > 0;
               return (
-                <RailTooltip key={item.to} label={item.label} badge={item.badge}>
+                <RailTooltip
+                  key={item.to}
+                  label={item.label}
+                  badge={hasConflict ? conflictsCount : undefined}
+                >
                   <NavLink
                     to={item.to}
                     end={item.end}
                     className={({ isActive }) =>
-                      `relative w-10 h-10 rounded-full flex items-center justify-center transition-all duration-200 ${
+                      `relative w-9 h-9 rounded-full flex items-center justify-center transition-all duration-200 ${
                         isActive
                           ? 'glass-pill-active text-[var(--text-primary)]'
-                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/25 dark:hover:bg-white/10'
                       }`
                     }
                   >
-                    <Icon className="w-[18px] h-[18px]" />
-                    {item.dot && (
-                      <span
-                        className={`absolute top-2 right-2 w-2 h-2 rounded-full ring-2 ring-[var(--bg-surface)] ${
-                          conflictsCount > 0 && item.to === '/studyo'
-                            ? 'bg-[var(--semantic-danger)]'
-                            : 'bg-[#CCFF00]'
-                        }`}
-                      />
+                    <Icon className="w-[17px] h-[17px]" />
+                    {hasConflict && (
+                      <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--semantic-danger)] ring-2 ring-[var(--bg-surface)]" />
                     )}
-                  </NavLink>
-                </RailTooltip>
-              );
-            })}
-
-            <div className="w-6 h-px bg-[var(--border-hairline)] opacity-70 my-1" />
-
-            {/* Activity / Alerts Drill-Down Trigger */}
-            <RailTooltip
-              label="Hareketler & Uyarılar"
-              badge={totalAlerts > 0 ? totalAlerts : recentLogs.length}
-            >
-              <button
-                type="button"
-                onClick={openActivityPanel}
-                className="relative w-10 h-10 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer"
-              >
-                <Activity className="w-[18px] h-[18px]" />
-                {(totalAlerts > 0 || recentLogs.length > 0) && (
-                  <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#CCFF00] ring-2 ring-[var(--bg-surface)]" />
-                )}
-              </button>
-            </RailTooltip>
-
-            {/* Definitions & Docs shortcuts */}
-            {[
-              { to: '/bolumler', label: 'Temel Tanımlar', icon: FolderKanban, active: isDefsActive },
-              { to: '/baski', label: 'Baskı & Evrak', icon: Printer, active: isDocsActive },
-              { to: '/ayarlar', label: 'Ayarlar', icon: Settings, active: location.pathname === '/ayarlar' },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <RailTooltip key={item.to} label={item.label}>
-                  <NavLink
-                    to={item.to}
-                    className={`w-10 h-10 rounded-full flex items-center justify-center transition-all duration-200 ${
-                      item.active
-                        ? 'glass-pill-active text-[var(--text-primary)]'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
-                    }`}
-                  >
-                    <Icon className="w-[18px] h-[18px]" />
                   </NavLink>
                 </RailTooltip>
               );
             })}
           </div>
 
-          {/* Bottom Night Mode + Avatar */}
-          <div className="flex flex-col items-center gap-2 pt-2 border-t border-[var(--border-hairline)]/60 w-full">
+          <div className="flex flex-col items-center gap-1.5 pt-2 border-t border-white/25 dark:border-white/15 w-full shrink-0">
+            <RailTooltip label="Hareketler & Uyarı" badge={totalAlerts > 0 ? totalAlerts : recentLogs.length}>
+              <button
+                type="button"
+                onClick={() => {
+                  toggleSidebar();
+                  setSidebarView('activity');
+                }}
+                className="relative w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/25 dark:hover:bg-white/10 transition-all cursor-pointer"
+              >
+                <Activity className="w-[17px] h-[17px]" />
+                {(totalAlerts > 0 || recentLogs.length > 0) && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#CCFF00]" />
+                )}
+              </button>
+            </RailTooltip>
+
             <RailTooltip label={theme === 'dark' ? 'Açık Moda Geç' : 'Gece Modu'}>
               <button
                 type="button"
                 onClick={() => toggleTheme(true)}
-                className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/25 dark:hover:bg-white/10 transition-all cursor-pointer"
               >
-                {theme === 'dark' ? <Sun className="w-[18px] h-[18px] text-[#CCFF00]" /> : <Moon className="w-[18px] h-[18px]" />}
+                {theme === 'dark' ? <Sun className="w-[17px] h-[17px] text-[#CCFF00]" /> : <Moon className="w-[17px] h-[17px]" />}
               </button>
             </RailTooltip>
 
@@ -349,7 +312,7 @@ export function AppShell() {
                     toggleSidebar();
                     setProfileMenuOpen(true);
                   }}
-                  className="relative w-10 h-10 rounded-full bg-[#111113] text-white border border-white/20 flex items-center justify-center text-[12px] font-bold hover:scale-105 transition-transform cursor-pointer"
+                  className="relative w-9 h-9 rounded-full bg-[#111113] text-white border border-white/25 flex items-center justify-center text-[11px] font-bold hover:scale-105 transition-transform cursor-pointer"
                 >
                   {getInitials(user.full_name)}
                   <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#10B981] ring-2 ring-[var(--bg-surface)]" />
@@ -359,28 +322,28 @@ export function AppShell() {
           </div>
         </div>
       ) : (
-        /* ================= EXPANDED GLASS SIDEBAR (Video 1: 00:03–00:11) ================= */
+        /* ================= EXPANDED TRUE GLASS SIDEBAR ================= */
         <div className="relative flex flex-col h-full overflow-hidden rounded-[28px]">
           {/* MAIN MENU VIEW */}
           <div
-            className={`flex flex-col h-full p-4 transition-all duration-300 ease-out ${
+            className={`flex flex-col h-full p-3.5 transition-all duration-300 ease-out ${
               sidebarView === 'main'
                 ? 'opacity-100 scale-100 blur-0 pointer-events-auto'
                 : 'opacity-0 scale-95 blur-md pointer-events-none absolute inset-0'
             }`}
           >
             {/* Brand Header */}
-            <div className="flex items-center justify-between gap-2 pb-3.5">
+            <div className="flex items-center justify-between gap-2 pb-3">
               <button
                 type="button"
                 onClick={() => navigate('/')}
-                className="flex items-center gap-3 text-left min-w-0 cursor-pointer group"
+                className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer group"
               >
-                <div className="w-10 h-10 rounded-2xl bg-[#CCFF00] p-1 flex items-center justify-center shadow-[0_0_18px_rgba(204,255,0,0.3)] shrink-0 group-hover:scale-105 transition-transform">
-                  <BrandLogo variant="mark" size={32} className="rounded-xl" />
+                <div className="w-9 h-9 rounded-2xl bg-[#CCFF00] p-1 flex items-center justify-center shadow-[0_0_18px_rgba(204,255,0,0.35)] shrink-0 group-hover:scale-105 transition-transform">
+                  <BrandLogo variant="mark" size={28} className="rounded-xl" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[14px] font-bold leading-tight truncate text-[var(--text-primary)]">
+                  <div className="text-[13.5px] font-bold leading-tight truncate text-[var(--text-primary)]">
                     {settings?.institution_name || 'Biga MYO'}
                   </div>
                   <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
@@ -397,11 +360,11 @@ export function AppShell() {
               </button>
             </div>
 
-            {/* Inline Frosted Pill Search Bar */}
+            {/* Single Frosted Pill Search Bar (No duplicate in header!) */}
             <button
               type="button"
               onClick={() => setQuickSearchOpen(true)}
-              className="glass-input-pill w-full h-10 rounded-full px-3.5 mb-4 flex items-center justify-between gap-2 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              className="glass-input-pill w-full h-9 rounded-full px-3 mb-3 flex items-center justify-between gap-2 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer shrink-0"
             >
               <span className="inline-flex items-center gap-2 truncate">
                 <Search className="w-3.5 h-3.5 shrink-0" />
@@ -412,204 +375,70 @@ export function AppShell() {
               </kbd>
             </button>
 
-            {/* Scrollable Navigation Groups */}
-            <nav className="flex-1 overflow-y-auto glass-scrollbar space-y-4 pr-0.5">
-              {/* ANA MENÜ */}
-              <div className="space-y-1">
-                <div className="px-3 mb-1.5 text-[10px] font-semibold uppercase tracking-[0.09em] text-[var(--text-secondary)] opacity-80">
-                  ANA MENÜ
-                </div>
+            {/* Clean, Organized 5-Group Flat Navigation (like original!) */}
+            <nav className="flex-1 overflow-y-auto glass-scrollbar space-y-3 pr-0.5">
+              {NAV_GROUPS.map((group) => (
+                <div key={group.label} className="space-y-0.5">
+                  <div className="px-3 mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--text-secondary)] opacity-80">
+                    {group.label}
+                  </div>
 
-                {[
-                  { to: '/', label: 'Genel Bakış', icon: LayoutDashboard, end: true },
-                  {
-                    to: '/studyo',
-                    label: 'Sınav Stüdyosu',
-                    icon: CalendarClock,
-                    badge: conflictsCount > 0 ? conflictsCount : undefined,
-                    dangerBadge: conflictsCount > 0,
-                  },
-                  { to: '/gozetmenler', label: 'Gözetmen & Yük', icon: UserCheck },
-                  { to: '/takvim', label: 'Akademik Takvim', icon: Calendar, limeDot: terms.length > 0 },
-                ].map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      end={item.end}
-                      className={({ isActive }) =>
-                        `flex items-center justify-between gap-2.5 rounded-full px-3.5 py-2.5 text-[13px] font-medium transition-all duration-200 ${
-                          isActive
-                            ? 'glass-pill-active text-[var(--text-primary)] font-semibold'
-                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/8'
-                        }`
-                      }
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const showConflictBadge = item.to === '/studyo' && conflictsCount > 0;
+                    const showTermDot = item.to === '/takvim' && terms.length > 0;
+                    return (
+                      <NavLink
+                        key={item.to}
+                        to={item.to}
+                        end={item.end}
+                        className={({ isActive }) =>
+                          `flex items-center justify-between gap-2 rounded-full px-3 py-2 text-[12.5px] font-medium transition-all duration-200 ${
+                            isActive
+                              ? 'glass-pill-active text-[var(--text-primary)] font-semibold'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/30 dark:hover:bg-white/8'
+                          }`
+                        }
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {showConflictBadge && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[var(--semantic-danger)] text-white tabular-nums">
+                            {conflictsCount}
+                          </span>
+                        )}
+                        {showTermDot && (
+                          <span className="w-2 h-2 rounded-full bg-[#CCFF00] shadow-[0_0_8px_#CCFF00]" />
+                        )}
+                      </NavLink>
+                    );
+                  })}
+
+                  {/* Put Activity drill-down cleanly inside Sistem group */}
+                  {group.label === 'Sistem' && (
+                    <button
+                      type="button"
+                      onClick={() => setSidebarView('activity')}
+                      className="w-full flex items-center justify-between gap-2 rounded-full px-3 py-2 text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/30 dark:hover:bg-white/8 transition-all cursor-pointer"
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon className="w-4 h-4 shrink-0" />
-                        <span className="truncate">{item.label}</span>
+                        <Activity className="w-4 h-4 shrink-0" />
+                        <span className="truncate">Hareketler & Uyarı</span>
                       </span>
-                      {item.badge !== undefined && (
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                            item.dangerBadge
-                              ? 'bg-[var(--semantic-danger)] text-white'
-                              : 'bg-black/10 dark:bg-white/15 text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                      {item.limeDot && (
-                        <span className="w-2 h-2 rounded-full bg-[#CCFF00] shadow-[0_0_8px_#CCFF00]" />
-                      )}
-                    </NavLink>
-                  );
-                })}
-              </div>
-
-              {/* ÇALIŞMA ALANI */}
-              <div className="space-y-1">
-                <div className="px-3 mb-1.5 text-[10px] font-semibold uppercase tracking-[0.09em] text-[var(--text-secondary)] opacity-80">
-                  ÇALIŞMA ALANI
-                </div>
-
-                {/* Drill-Down Activity & Alerts Item (Video 1: Messages -> Sub-Panel) */}
-                <button
-                  type="button"
-                  onClick={() => setSidebarView('activity')}
-                  className="w-full flex items-center justify-between gap-2.5 rounded-full px-3.5 py-2.5 text-[13px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/8 transition-all cursor-pointer"
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Activity className="w-4 h-4 shrink-0" />
-                    <span className="truncate">Hareketler & Uyarı</span>
-                  </span>
-                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#CCFF00] text-black text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
-                    {totalAlerts > 0 ? totalAlerts : recentLogs.length}
-                  </span>
-                </button>
-
-                {/* Collapsible Tree Accordion 1: Temel Tanımlar (Video 1: Projects tree!) */}
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setOpenDefs((v) => !v)}
-                    className={`w-full flex items-center justify-between gap-2 rounded-full px-3.5 py-2.5 text-[13px] font-medium transition-all cursor-pointer ${
-                      isDefsActive
-                        ? 'text-[var(--text-primary)] font-semibold'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/8'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <FolderKanban className="w-4 h-4 shrink-0" />
-                      <span className="truncate">Temel Tanımlar</span>
-                    </span>
-                    <ChevronDown
-                      className={`w-3.5 h-3.5 transition-transform duration-200 ${openDefs ? 'rotate-180' : ''}`}
-                    />
-                  </button>
-
-                  {openDefs && (
-                    <div className="ml-5 pl-3.5 mt-1 mb-1 border-l border-[var(--border-hairline)] space-y-0.5">
-                      {CORE_DEFINITIONS_ITEMS.map((sub) => (
-                        <NavLink
-                          key={sub.to}
-                          to={sub.to}
-                          className={({ isActive }) =>
-                            `flex items-center gap-2.5 rounded-full px-3 py-1.5 text-[12.5px] transition-all ${
-                              isActive
-                                ? 'glass-pill-active text-[var(--text-primary)] font-semibold'
-                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/6'
-                            }`
-                          }
-                        >
-                          {({ isActive }) => (
-                            <>
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
-                                  isActive ? 'bg-[#CCFF00] shadow-[0_0_6px_#CCFF00]' : 'bg-[var(--text-secondary)]/50'
-                                }`}
-                              />
-                              <span className="truncate">{sub.label}</span>
-                            </>
-                          )}
-                        </NavLink>
-                      ))}
-                    </div>
+                      <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#CCFF00] text-black text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                        {totalAlerts > 0 ? totalAlerts : recentLogs.length}
+                      </span>
+                    </button>
                   )}
                 </div>
-
-                {/* Collapsible Tree Accordion 2: Çıktı & Evrak */}
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setOpenDocs((v) => !v)}
-                    className={`w-full flex items-center justify-between gap-2 rounded-full px-3.5 py-2.5 text-[13px] font-medium transition-all cursor-pointer ${
-                      isDocsActive
-                        ? 'text-[var(--text-primary)] font-semibold'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/8'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Printer className="w-4 h-4 shrink-0" />
-                      <span className="truncate">Çıktı & Evrak</span>
-                    </span>
-                    <ChevronDown
-                      className={`w-3.5 h-3.5 transition-transform duration-200 ${openDocs ? 'rotate-180' : ''}`}
-                    />
-                  </button>
-
-                  {openDocs && (
-                    <div className="ml-5 pl-3.5 mt-1 mb-1 border-l border-[var(--border-hairline)] space-y-0.5">
-                      {OUTPUT_DOCS_ITEMS.map((sub) => (
-                        <NavLink
-                          key={sub.to}
-                          to={sub.to}
-                          className={({ isActive }) =>
-                            `flex items-center gap-2.5 rounded-full px-3 py-1.5 text-[12.5px] transition-all ${
-                              isActive
-                                ? 'glass-pill-active text-[var(--text-primary)] font-semibold'
-                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/6'
-                            }`
-                          }
-                        >
-                          {({ isActive }) => (
-                            <>
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
-                                  isActive ? 'bg-[#CCFF00] shadow-[0_0_6px_#CCFF00]' : 'bg-[var(--text-secondary)]/50'
-                                }`}
-                              />
-                              <span className="truncate">{sub.label}</span>
-                            </>
-                          )}
-                        </NavLink>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Ayarlar */}
-                <NavLink
-                  to="/ayarlar"
-                  className={({ isActive }) =>
-                    `flex items-center gap-2.5 rounded-full px-3.5 py-2.5 text-[13px] font-medium transition-all ${
-                      isActive
-                        ? 'glass-pill-active text-[var(--text-primary)] font-semibold'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/8'
-                    }`
-                  }
-                >
-                  <Settings className="w-4 h-4 shrink-0" />
-                  <span className="truncate">Ayarlar</span>
-                </NavLink>
-              </div>
+              ))}
             </nav>
 
-            {/* Night Mode Row with Video 2 Liquid Glass Solar-Eclipse Toggle */}
-            <div className="mt-3 pt-3 border-t border-[var(--border-hairline)]/60 flex items-center justify-between px-2 py-1.5">
-              <span className="inline-flex items-center gap-2.5 text-[13px] font-medium text-[var(--text-primary)]">
+            {/* Single Night Mode Row with Liquid Glass Solar-Eclipse Toggle (No duplicate in header!) */}
+            <div className="mt-2 pt-2.5 border-t border-white/30 dark:border-white/12 flex items-center justify-between px-2 py-1 shrink-0">
+              <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)]">
                 {theme === 'dark' ? (
                   <Moon className="w-4 h-4 text-[#CCFF00]" />
                 ) : (
@@ -620,11 +449,11 @@ export function AppShell() {
               <LiquidGlassThemeToggle size="sm" syncToServer={true} />
             </div>
 
-            {/* Bottom User Profile Row + Glass Popover (Password Change & Logout) */}
+            {/* Bottom User Profile Row + Glass Popover */}
             {user && (
-              <div ref={profileRef} className="relative mt-2 pt-2 border-t border-[var(--border-hairline)]/60">
+              <div ref={profileRef} className="relative mt-1.5 pt-2 border-t border-white/30 dark:border-white/12 shrink-0">
                 {profileMenuOpen && (
-                  <div className="glass-sidebar absolute bottom-[calc(100%+8px)] left-0 right-0 rounded-2xl p-1.5 z-50 space-y-0.5 shadow-xl">
+                  <div className="glass-sidebar absolute bottom-[calc(100%+8px)] left-0 right-0 rounded-2xl p-1.5 z-50 space-y-0.5 shadow-2xl">
                     <button
                       type="button"
                       onClick={() => {
@@ -647,7 +476,7 @@ export function AppShell() {
                       <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                       Kurum Ayarları
                     </button>
-                    <div className="h-px bg-[var(--border-hairline)] my-1" />
+                    <div className="h-px bg-black/10 dark:bg-white/10 my-1" />
                     <button
                       type="button"
                       onClick={handleLogout}
@@ -662,18 +491,18 @@ export function AppShell() {
                 <button
                   type="button"
                   onClick={() => setProfileMenuOpen((v) => !v)}
-                  className="w-full flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-2xl hover:bg-black/5 dark:hover:bg-white/8 transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-2xl hover:bg-white/30 dark:hover:bg-white/8 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="relative w-9 h-9 rounded-full bg-[#111113] text-white border border-white/15 flex items-center justify-center text-[12px] font-bold shrink-0">
+                    <div className="relative w-8 h-8 rounded-full bg-[#111113] text-white border border-white/20 flex items-center justify-center text-[11px] font-bold shrink-0">
                       {getInitials(user.full_name)}
                       <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#10B981] ring-2 ring-[var(--bg-surface)]" />
                     </div>
                     <div className="min-w-0 text-left">
-                      <div className="text-[12.5px] font-semibold truncate text-[var(--text-primary)]">
+                      <div className="text-[12px] font-semibold truncate text-[var(--text-primary)]">
                         {user.title ? `${user.title} ${user.full_name}` : user.full_name}
                       </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                      <div className="text-[10.5px] text-[var(--text-secondary)] truncate">
                         {ROLE_LABELS[user.role]}
                       </div>
                     </div>
@@ -684,7 +513,7 @@ export function AppShell() {
             )}
           </div>
 
-          {/* IN-SIDEBAR DRILL-DOWN ACTIVITY & ALERTS PANEL (Video 1: 00:05–00:07!) */}
+          {/* IN-SIDEBAR DRILL-DOWN ACTIVITY & ALERTS PANEL */}
           <div
             className={`flex flex-col h-full p-4 transition-all duration-300 ease-out ${
               sidebarView === 'activity'
@@ -744,7 +573,7 @@ export function AppShell() {
                   return (
                     <div
                       key={log.id}
-                      className="p-2.5 rounded-2xl hover:bg-black/5 dark:hover:bg-white/8 transition-colors flex items-center gap-2.5"
+                      className="p-2.5 rounded-2xl hover:bg-white/25 dark:hover:bg-white/8 transition-colors flex items-center gap-2.5"
                     >
                       <span
                         className="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-bold shrink-0"
@@ -761,9 +590,7 @@ export function AppShell() {
                         </div>
                         <div className="flex items-center justify-between gap-1.5 mt-0.5">
                           <span className="text-[11px] text-[var(--text-secondary)] truncate">{log.summary}</span>
-                          {idx < 2 && (
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#CCFF00] shrink-0" />
-                          )}
+                          {idx < 2 && <span className="w-1.5 h-1.5 rounded-full bg-[#CCFF00] shrink-0" />}
                         </div>
                       </div>
                     </div>
@@ -772,7 +599,7 @@ export function AppShell() {
               )}
             </div>
 
-            <div className="pt-3 mt-2 border-t border-[var(--border-hairline)]/60 space-y-2">
+            <div className="pt-3 mt-2 border-t border-white/25 dark:border-white/12 space-y-2">
               <button
                 type="button"
                 onClick={() => {
@@ -795,11 +622,11 @@ export function AppShell() {
   );
 
   return (
-    <div className="app-shell-root min-h-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)] relative">
-      {/* Desktop Floating Glass Sidebar */}
+    <div className="app-shell-root app-ambient-backdrop min-h-screen flex text-[var(--text-primary)] relative">
+      {/* Desktop Floating True Glass Sidebar */}
       <aside
         className={`no-print hidden lg:block sticky top-3 h-[calc(100vh-24px)] m-3 mr-0 shrink-0 glass-sidebar transition-[width,border-radius] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] z-30 ${
-          sidebarCollapsed ? 'w-[68px] rounded-[34px]' : 'w-[264px] rounded-[28px]'
+          sidebarCollapsed ? 'w-[66px] rounded-[34px]' : 'w-[258px] rounded-[28px]'
         }`}
       >
         {renderSidebarInner(sidebarCollapsed)}
@@ -813,7 +640,7 @@ export function AppShell() {
         >
           <aside
             onClick={(e) => e.stopPropagation()}
-            className="glass-sidebar w-[272px] max-w-[85vw] h-full rounded-[28px]"
+            className="glass-sidebar w-[268px] max-w-[85vw] h-full rounded-[28px]"
           >
             {renderSidebarInner(false)}
           </aside>
@@ -822,10 +649,9 @@ export function AppShell() {
 
       {/* Main Content Column */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar */}
-        <header className="no-print h-16 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 backdrop-blur-md sticky top-0 z-20 px-4 sm:px-6 flex items-center justify-between gap-3">
+        {/* Clean Top Bar (Zero Duplicates!) */}
+        <header className="no-print h-14 shrink-0 border-b border-[var(--border-hairline)]/80 bg-[var(--bg-surface)]/65 backdrop-blur-xl sticky top-0 z-20 px-4 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            {/* Mobile Hamburger */}
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
@@ -835,7 +661,6 @@ export function AppShell() {
               <Menu className="w-4 h-4" />
             </button>
 
-            {/* Active Term Selector */}
             <select
               aria-label="Aktif Sınav Dönemi"
               value={activeTermId ?? ''}
@@ -852,29 +677,14 @@ export function AppShell() {
                 ))
               )}
             </select>
-
-            {/* Ctrl+K Quick Search Trigger */}
-            <button
-              type="button"
-              onClick={() => setQuickSearchOpen(true)}
-              className="hidden sm:flex items-center gap-2 h-9 px-3 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-            >
-              <Search className="w-3.5 h-3.5" />
-              <span>Hızlı Arama...</span>
-              <kbd className="ml-2 px-1.5 py-0.5 text-[10px] font-mono rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-                Ctrl+K
-              </kbd>
-            </button>
           </div>
 
-          {/* Right Live Status + Liquid Glass Eclipse Toggle + Print CTA */}
           <div className="flex items-center gap-2.5">
-            {/* Live Conflict / Health Counter */}
             <button
               type="button"
               onClick={() => navigate('/studyo')}
               title="Canlı Çakışma & Uyarı Durumu"
-              className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-semibold tabular-nums cursor-pointer border transition-colors ${
+              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-semibold tabular-nums cursor-pointer border transition-colors ${
                 conflictsCount > 0
                   ? 'bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)] border-[var(--semantic-danger)]/30'
                   : warningsCount > 0
@@ -896,10 +706,6 @@ export function AppShell() {
               </span>
             </button>
 
-            {/* Video 2: Liquid Glass Solar-Eclipse Theme Toggle */}
-            <LiquidGlassThemeToggle size="md" syncToServer={true} />
-
-            {/* Electric Lime Print / PDF CTA */}
             <button
               type="button"
               onClick={() => navigate('/baski')}

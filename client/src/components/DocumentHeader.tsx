@@ -70,30 +70,30 @@ export function DocumentHeader({
   const qrUrl = publicCode ? `${window.location.origin}/p/${publicCode}` : '';
 
   return (
-    <div className="mb-4">
+    <div className="mb-3">
       {/* Top Accent Bar */}
-      <div style={{ height: 4, backgroundColor: pal.topStripe }} className="w-full mb-3" />
+      <div style={{ height: 3.5, backgroundColor: pal.topStripe }} className="w-full mb-2.5" />
 
-      <div className="flex items-start justify-between gap-4 pb-3 border-b" style={{ borderColor: pal.borderColor }}>
+      <div className="flex items-start justify-between gap-3 pb-2.5 border-b" style={{ borderColor: pal.borderColor }}>
         {/* Left: Institutional Logo + Title */}
-        <div className="flex items-center gap-3.5 min-w-0">
-          {showLogo && <BrandLogo variant={pal.logoVariant} size={58} />}
+        <div className="flex items-center gap-3 min-w-0">
+          {showLogo && <BrandLogo variant={pal.logoVariant} size={50} />}
           <div className="min-w-0">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+            <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[#64748B]">
               {universityName}
             </div>
-            <div className="text-[16px] font-bold leading-tight" style={{ color: pal.accentText }}>
+            <div className="text-[15px] font-bold leading-tight" style={{ color: pal.accentText }}>
               {institutionName}
             </div>
-            <div className="text-[13px] font-semibold text-[#111113] mt-0.5">{documentTitle}</div>
-            {subtitle && <div className="text-[11px] text-[#575761]">{subtitle}</div>}
+            <div className="text-[12px] font-semibold text-[#111113] mt-0.5">{documentTitle}</div>
+            {subtitle && <div className="text-[10.5px] text-[#575761]">{subtitle}</div>}
           </div>
         </div>
 
         {/* Right: Document Identity Box + Optional QR */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <div
-            className="px-3 py-2 rounded border text-right text-[10px] leading-relaxed tabular-nums"
+            className="px-2.5 py-1.5 rounded border text-right text-[9.5px] leading-snug tabular-nums"
             style={{ borderColor: pal.borderColor, backgroundColor: pal.subtleBg }}
           >
             <div className="font-bold text-[#0D0D0F]">{termLabel}</div>
@@ -103,11 +103,11 @@ export function DocumentHeader({
 
           {showQr && qrUrl && (
             <div
-              className="p-1.5 rounded border bg-white flex flex-col items-center"
+              className="p-1 rounded border bg-white flex flex-col items-center"
               style={{ borderColor: pal.borderColor }}
             >
-              <QRCodeSVG value={qrUrl} size={46} level="M" />
-              <span className="text-[7px] font-mono text-[#575761] mt-0.5">Canlı Takvim</span>
+              <QRCodeSVG value={qrUrl} size={42} level="M" />
+              <span className="text-[6.5px] font-mono text-[#575761] mt-0.5">Canlı Takvim</span>
             </div>
           )}
         </div>
@@ -136,13 +136,13 @@ export function DocumentFooter({
   const pal = DOC_THEME_PALETTES[theme];
 
   return (
-    <div className="mt-4 pt-3 border-t space-y-3 print-avoid-break" style={{ borderColor: pal.borderColor }}>
+    <div className="mt-3 pt-2.5 border-t space-y-2.5 print-avoid-break" style={{ borderColor: pal.borderColor }}>
       {showRules && rulesText && (
         <div
-          className="p-2.5 rounded border text-[9.5px] leading-relaxed text-[#334155] whitespace-pre-line"
+          className="p-2 rounded border text-[9px] leading-snug text-[#334155] whitespace-pre-line"
           style={{ borderColor: pal.borderColor, backgroundColor: pal.subtleBg }}
         >
-          <div className="font-bold text-[#0D0D0F] mb-1 uppercase tracking-wider text-[9px]">
+          <div className="font-bold text-[#0D0D0F] mb-0.5 uppercase tracking-wider text-[8.5px]">
             Sınav Kuralları ve Hatırlatmalar
           </div>
           {rulesText}
@@ -151,24 +151,24 @@ export function DocumentFooter({
 
       {showSignatories && signatories && signatories.length > 0 && (
         <div
-          className="grid gap-4 pt-3 text-center"
+          className="grid gap-3 pt-2 text-center"
           style={{ gridTemplateColumns: `repeat(${signatories.length}, minmax(0, 1fr))` }}
         >
           {signatories.map((sig, idx) => (
-            <div key={idx} className="space-y-6">
-              <div className="text-[9.5px] font-bold uppercase tracking-wider text-[#575761]">
+            <div key={idx} className="space-y-4">
+              <div className="text-[9px] font-bold uppercase tracking-wider text-[#575761]">
                 {sig.role}
               </div>
-              <div className="pt-2 border-t border-[#94A3B8] mx-4">
-                <div className="text-[10.5px] font-bold text-[#0D0D0F]">{sig.name}</div>
-                <div className="text-[9.5px] text-[#575761]">{sig.title}</div>
+              <div className="pt-1.5 border-t border-[#94A3B8] mx-3">
+                <div className="text-[10px] font-bold text-[#0D0D0F]">{sig.name}</div>
+                <div className="text-[9px] text-[#575761]">{sig.title}</div>
               </div>
             </div>
           ))}
         </div>
       )}
 
-      <div className="flex items-center justify-between text-[9px] text-[#64748B] pt-1">
+      <div className="flex items-center justify-between text-[8.5px] text-[#64748B] pt-0.5">
         <span>{showStudioCredit ? 'Sayın Studio • Biga MYO Sınav Planlama Paneli' : 'Biga Meslek Yüksekokulu Resmi Sınav Belgesi'}</span>
         <span className="tabular-nums font-medium">{pageLabel}</span>
       </div>
