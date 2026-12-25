@@ -25,6 +25,7 @@ export function DashboardPage() {
   const [dismissedOnboarding, setDismissedOnboarding] = useState(false);
 
   const activeTermId = useSettingsStore((s) => s.activeTermId);
+  const termsLoaded = useSettingsStore((s) => s.termsLoaded);
   const fetchTerms = useSettingsStore((s) => s.fetchTerms);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,8 +48,9 @@ export function DashboardPage() {
   }, [activeTermId]);
 
   useEffect(() => {
+    if (!termsLoaded) return;
     loadData();
-  }, [loadData]);
+  }, [loadData, termsLoaded]);
 
   const handleDemoSeeded = async () => {
     setDismissedOnboarding(true);

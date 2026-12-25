@@ -31,6 +31,7 @@ import { LiquidGlassThemeToggle } from '../components/LiquidGlassThemeToggle';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { apiFetch } from '../lib/api';
+import { confirmDialog } from '../store/uiStore';
 
 type SettingsTab = 'profile' | 'institution' | 'users' | 'system';
 
@@ -99,8 +100,10 @@ export function SettingsPage() {
   // Tab 4: Trash, Backups & Audit Logs
   const [trashItems, setTrashItems] = useState<TrashItemDTO[]>([]);
   const [logs, setLogs] = useState<AuditLogRow[]>([]);
+  const [backups, setBackups] = useState<Array<{ filename: string; sizeBytes: number; createdAt: string }>>([]);
   const [logSearch, setLogSearch] = useState('');
   const [backingUp, setBackingUp] = useState(false);
+  const [restoringJson, setRestoringJson] = useState(false);
 
   const notify = (msg: string) => {
     setErrorMsg(null);
@@ -125,6 +128,9 @@ export function SettingsPage() {
     if (isAdmin) {
       apiFetch<{ users: SystemUserRow[] }>('/api/system/users')
         .then((r) => setUsers(r.users))
+        .catch(() => {});
+      apiFetch<{ backups: Array<{ filename: string; sizeBytes: number; createdAt: string }> }>('/api/system/backups')
+        .then((r) => setBackups(r.backups))
         .catch(() => {});
     }
   }, [canEditInstitution, isAdmin]);
@@ -305,6 +311,32 @@ export function SettingsPage() {
       fail(err, 'Yedek alınamadı.');
     } finally {
       setBackingUp(false);
+    }
+  };
+
+  const handleJsonRestore = async (file: File | undefined) => {
+    if (!file) return;
+    const ok = await confirmDialog({
+      title: 'JSON Yedeğinden Geri Yükle',
+      message:
+        'Bu işlem mevcut dönem, ders, salon, hoca ve sınav tablolarının üzerine seçilen JSON yedeğini yazacaktır. Devam edilsin mi?',
+      confirmLabel: 'Geri Yükle',
+      danger: true,
+    });
+    if (!ok) return;
+    setRestoringJson(true);
+    try {
+      const parsed = JSON.parse(await file.text());
+      const res = await apiFetch<{ restoredRows: number }>('/api/system/backup/json/restore', {
+        method: 'POST',
+        body: JSON.stringify(parsed),
+      });
+      notify(`JSON yedeği geri yüklendi (${res.restoredRows} satır).`);
+      await Promise.all([fetchSettings(), loadAdminData()]);
+    } catch (err) {
+      fail(err, 'JSON yedeği geri yüklenemedi.');
+    } finally {
+      setRestoringJson(false);
     }
   };
 
@@ -851,35 +883,77 @@ export function SettingsPage() {
       {tab === 'system' && canEditInstitution && (
         <div className="space-y-5">
           {isAdmin && (
-            <div className="surface-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <span className="w-10 h-10 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center shrink-0">
-                  <Database className="w-5 h-5 text-[var(--text-secondary)]" />
-                </span>
-                <div>
-                  <h2 className="text-[15px] font-bold">Veritabanı Yedekleme</h2>
-                  <p className="text-[12px] text-[var(--text-secondary)]">
-                    Tüm tabloları taşınabilir JSON olarak indirin veya sunucuda çevrimiçi SQLite (.db) yedeği oluşturun.
-                  </p>
+            <div className="surface-card p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <span className="w-10 h-10 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center shrink-0">
+                    <Database className="w-5 h-5 text-[var(--text-secondary)]" />
+                  </span>
+                  <div>
+                    <h2 className="text-[15px] font-bold">Veritabanı Yedekleme & Geri Yükleme</h2>
+                    <p className="text-[12px] text-[var(--text-secondary)]">
+                      JSON indirip geri yükleyin veya sunucudaki çevrimiçi SQLite (.db) yedeklerini yönetin.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <a
+                    href="/api/system/backup/json"
+                    className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    JSON İndir
+                  </a>
+                  <label className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    {restoringJson ? 'Yükleniyor...' : 'JSON Geri Yükle'}
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleJsonRestore(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={backingUp}
+                    onClick={handleSqliteBackup}
+                    className="btn-lime h-9 px-3.5 text-[12px] cursor-pointer"
+                  >
+                    {backingUp ? 'Yedekleniyor...' : 'Anlık SQLite Yedek Al'}
+                  </button>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <a
-                  href="/api/system/backup/json"
-                  className="h-9 px-3.5 rounded-lg border border-[var(--border-hairline)] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)]"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  JSON İndir
-                </a>
-                <button
-                  type="button"
-                  disabled={backingUp}
-                  onClick={handleSqliteBackup}
-                  className="btn-lime h-9 px-3.5 text-[12px] cursor-pointer"
-                >
-                  {backingUp ? 'Yedekleniyor...' : 'Anlık SQLite Yedek Al'}
-                </button>
-              </div>
+
+              {backups.length > 0 && (
+                <div className="border-t border-[var(--border-hairline)] pt-3 space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Sunucudaki SQLite Yedekleri ({backups.length})
+                  </div>
+                  <div className="divide-y divide-[var(--border-hairline)] max-h-44 overflow-y-auto text-[12px]">
+                    {backups.map((b) => (
+                      <div key={b.filename} className="py-1.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono font-medium truncate block">{b.filename}</span>
+                          <span className="text-[10.5px] text-[var(--text-secondary)] tabular-nums">
+                            {Math.max(1, Math.round(b.sizeBytes / 1024))} KB • {b.createdAt.slice(0, 19).replace('T', ' ')}
+                          </span>
+                        </div>
+                        <a
+                          href={`/api/system/backups/${encodeURIComponent(b.filename)}/download`}
+                          className="h-7 px-2.5 rounded-lg border border-[var(--border-hairline)] text-[11px] inline-flex items-center gap-1 hover:bg-[var(--bg-subtle)] shrink-0"
+                        >
+                          <Download className="w-3 h-3" />
+                          İndir
+                        </a>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

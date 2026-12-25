@@ -4,6 +4,7 @@ import {
   Activity,
   AlertTriangle,
   BookOpen,
+  Briefcase,
   Building2,
   Calendar,
   CalendarClock,
@@ -32,6 +33,7 @@ import { ROLE_LABELS } from '@sinav-panel/shared';
 import { BrandLogo } from './BrandLogo';
 import { QuickSearchModal } from './QuickSearchModal';
 import { LiquidGlassThemeToggle } from './LiquidGlassThemeToggle';
+import { GlobalFeedback } from './GlobalFeedback';
 import { useAuthStore } from '../store/authStore';
 import { useThemeStore } from '../store/themeStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -51,7 +53,10 @@ interface NavGroup {
 const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Çalışma Alanı',
-    items: [{ to: '/', label: 'Genel Bakış', icon: LayoutDashboard, end: true }],
+    items: [
+      { to: '/', label: 'Genel Bakış', icon: LayoutDashboard, end: true },
+      { to: '/gorevlerim', label: 'Benim Görevlerim', icon: Briefcase },
+    ],
   },
   {
     label: 'Temel Tanımlar',
@@ -687,15 +692,6 @@ export function AppShell() {
                     : '0 Çakışma'}
               </span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => navigate('/baski')}
-              className="btn-lime h-9 px-3.5 inline-flex items-center gap-2 text-[13px] cursor-pointer"
-            >
-              <Printer className="w-4 h-4 text-black" />
-              <span className="hidden sm:inline">Baskı / PDF</span>
-            </button>
           </div>
         </header>
 
@@ -706,6 +702,7 @@ export function AppShell() {
       </div>
 
       {quickSearchOpen && <QuickSearchModal onClose={() => setQuickSearchOpen(false)} />}
+      <GlobalFeedback />
     </div>
   );
 }

@@ -12,7 +12,9 @@ import {
   type ScheduledExamInput,
 } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
+import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
+import { toast } from '../store/uiStore';
 
 interface LoadPayload {
   draft: { id: number; name: string; version_label: string };
@@ -25,7 +27,10 @@ interface LoadPayload {
 }
 
 export function InvigilatorsPage() {
+  const user = useAuthStore((s) => s.user);
+  const canEdit = user?.role === 'admin' || user?.role === 'department_head';
   const activeTermId = useSettingsStore((s) => s.activeTermId);
+  const termsLoaded = useSettingsStore((s) => s.termsLoaded);
   const fetchLiveStatus = useSettingsStore((s) => s.fetchLiveStatus);
   const [data, setData] = useState<LoadPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -35,8 +40,6 @@ export function InvigilatorsPage() {
     roomId: number | null;
     oldInstructorId: number;
   } | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -52,13 +55,13 @@ export function InvigilatorsPage() {
   }, [activeTermId]);
 
   useEffect(() => {
+    if (!termsLoaded) return;
     loadData();
-  }, [loadData]);
+  }, [loadData, termsLoaded]);
 
   const handleAutoAssign = async () => {
-    if (!data) return;
+    if (!data || !canEdit) return;
     setBusy(true);
-    setError(null);
     try {
       const res = await apiFetch<{ assignedCount: number; unfilledSlots: unknown[] }>(
         `/api/scheduler/drafts/${data.draft.id}/auto-invigilators`,
@@ -66,18 +69,16 @@ export function InvigilatorsPage() {
       );
       await loadData();
       fetchLiveStatus();
-      setToast(`Adil gözetmen dağıtımı tamamlandı: ${res.assignedCount} görev atandı.`);
-      setTimeout(() => setToast(null), 3500);
+      toast.success(`Adil gözetmen dağıtımı tamamlandı: ${res.assignedCount} görev atandı.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gözetmen dağıtımı başarısız oldu.');
+      toast.error(err instanceof Error ? err.message : 'Gözetmen dağıtımı başarısız oldu.');
     } finally {
       setBusy(false);
     }
   };
 
   const handleReplace = async (newInstructorId: number) => {
-    if (!swapSlot) return;
-    setError(null);
+    if (!swapSlot || !canEdit) return;
     try {
       await apiFetch('/api/scheduler/invigilators/swap', {
         method: 'POST',
@@ -91,10 +92,9 @@ export function InvigilatorsPage() {
       setSwapSlot(null);
       await loadData();
       fetchLiveStatus();
-      setToast('Gözetmen başarıyla değiştirildi.');
-      setTimeout(() => setToast(null), 3000);
+      toast.success('Gözetmen başarıyla değiştirildi.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gözetmen değiştirilemedi.');
+      toast.error(err instanceof Error ? err.message : 'Gözetmen değiştirilemedi.');
     }
   };
 
@@ -159,27 +159,18 @@ export function InvigilatorsPage() {
             Taslak: <strong>{data.draft.name}</strong> ({data.draft.version_label}) — Sabah/öğleden sonra, hafta başı/sonu yük dengesi ve hızlı yedek bulucu.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={handleAutoAssign}
-          className="btn-lime h-9 px-4 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
-        >
-          <Sparkles className="w-4 h-4 text-black" />
-          {busy ? 'Dağıtılıyor...' : 'Otomatik Gözetmen Dağıt'}
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleAutoAssign}
+            className="btn-lime h-9 px-4 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4 text-black" />
+            {busy ? 'Dağıtılıyor...' : 'Otomatik Gözetmen Dağıt'}
+          </button>
+        )}
       </div>
-
-      {toast && (
-        <div className="p-3 rounded-lg text-[13px] bg-[var(--semantic-success-bg)] text-[var(--semantic-success)]">
-          {toast}
-        </div>
-      )}
-      {error && (
-        <div className="p-3 rounded-lg text-[13px] bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)]">
-          {error}
-        </div>
-      )}
 
       {/* Horizontal Load Bars */}
       <div className="surface-card p-5 space-y-4">
@@ -263,16 +254,18 @@ export function InvigilatorsPage() {
                         {ex.exam_date} {ex.start_time} • Gözetmen: <strong>{inst ? `${inst.title} ${inst.full_name}` : '—'}</strong>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSwapSlot({ exam: ex, roomId: inv.room_id, oldInstructorId: inv.instructor_id })
-                      }
-                      className="h-7 px-2.5 rounded-md border border-[var(--border-hairline)] text-[11px] font-medium inline-flex items-center gap-1 hover:bg-[var(--bg-subtle)] cursor-pointer shrink-0"
-                    >
-                      <ArrowLeftRight className="w-3 h-3" />
-                      Yedek Bul
-                    </button>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSwapSlot({ exam: ex, roomId: inv.room_id, oldInstructorId: inv.instructor_id })
+                        }
+                        className="h-7 px-2.5 rounded-md border border-[var(--border-hairline)] text-[11px] font-medium inline-flex items-center gap-1 hover:bg-[var(--bg-subtle)] cursor-pointer shrink-0"
+                      >
+                        <ArrowLeftRight className="w-3 h-3" />
+                        Yedek Bul
+                      </button>
+                    )}
                   </div>
                 );
               })
@@ -306,13 +299,15 @@ export function InvigilatorsPage() {
                       Mevcut yük: {loadMap.get(cand.id)?.total ?? 0} görev
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleReplace(cand.id)}
-                    className="btn-lime h-7 px-3 text-[11px] cursor-pointer"
-                  >
-                    Ata
-                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => handleReplace(cand.id)}
+                      className="btn-lime h-7 px-3 text-[11px] cursor-pointer"
+                    >
+                      Ata
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

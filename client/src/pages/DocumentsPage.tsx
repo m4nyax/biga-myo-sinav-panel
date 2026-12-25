@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Check, Copy, Printer, Upload } from 'lucide-react';
-import type {
-  CourseDTO,
-  DocTheme,
-  ExamTermDTO,
-  InstructorDTO,
-  RoomDTO,
-  ScheduledExamInput,
+import { AlertTriangle, Check, Copy, FileArchive, FileSpreadsheet, Printer, Trash2, Upload } from 'lucide-react';
+import {
+  formatTrDate,
+  type CourseDTO,
+  type DocTheme,
+  type ExamTermDTO,
+  type InstructorDTO,
+  type RoomDTO,
+  type ScheduledExamInput,
 } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
+import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
+import { confirmDialog, toast } from '../store/uiStore';
 import { DOC_THEME_PALETTES, DocumentFooter, DocumentHeader } from '../components/DocumentHeader';
 
 type EvrakTab = 'split' | 'attendance' | 'envelopes' | 'assignment' | 'seating' | 'announcement';
@@ -39,11 +42,6 @@ interface SplitResult {
   }>;
 }
 
-function formatTrDate(iso: string): string {
-  const [y, m, d] = iso.split('-');
-  return d && m && y ? `${d}.${m}.${y}` : iso;
-}
-
 function chunkArray<T>(arr: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < arr.length; i += size) {
@@ -53,8 +51,11 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
 }
 
 export function DocumentsPage() {
+  const user = useAuthStore((s) => s.user);
+  const canEdit = user?.role === 'admin' || user?.role === 'department_head';
   const settings = useSettingsStore((s) => s.settings);
   const activeTermId = useSettingsStore((s) => s.activeTermId);
+  const termsLoaded = useSettingsStore((s) => s.termsLoaded);
 
   const [tab, setTab] = useState<EvrakTab>('split');
   const [docTheme, setDocTheme] = useState<DocTheme>(settings?.default_doc_theme || 'corporate');
@@ -89,6 +90,7 @@ export function DocumentsPage() {
   }, [settings?.default_doc_theme]);
 
   const loadGrid = useCallback(async () => {
+    if (!termsLoaded) return;
     const q = activeTermId ? `?termId=${activeTermId}` : '';
     const dRes = await apiFetch<{ drafts: Array<{ id: number }> }>(`/api/scheduler/drafts${q}`);
     if (dRes.drafts.length === 0) {
@@ -112,7 +114,7 @@ export function DocumentsPage() {
       `/api/documents/announcements/${draftId}`
     );
     setAnnouncement(ann);
-  }, [activeTermId]);
+  }, [activeTermId, termsLoaded]);
 
   useEffect(() => {
     loadGrid();
@@ -168,6 +170,75 @@ export function DocumentsPage() {
       if (selectedExamId) await loadSplit(selectedExamId, sortBy);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Öğrenci listesi aktarılamadı.');
+    }
+  };
+
+  const handleImportStudentExcel = async (file: File | undefined) => {
+    if (!file || !splitData) return;
+    setErrorMsg(null);
+    setImportMsg(null);
+    try {
+      const students: Array<{ student_no: string; full_name: string; surname?: string }> = [];
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.csv') || lower.endsWith('.txt')) {
+        const text = (await file.text()).replace(/^\uFEFF/, '');
+        const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const delim = lines[0]?.includes('\t') ? '\t' : lines[0]?.includes(';') ? ';' : ',';
+        lines.forEach((line, idx) => {
+          const cols = line.split(delim).map((c) => c.replace(/^"|"$/g, '').trim());
+          if (idx === 0 && /no|numara|ad/i.test(cols[0])) return;
+          if (cols.length >= 2 && cols[0] && cols[1]) {
+            const fullName = cols.length >= 3 && cols[2] ? `${cols[1]} ${cols[2]}` : cols[1];
+            students.push({ student_no: cols[0], full_name: fullName, surname: cols[2] || undefined });
+          }
+        });
+      } else {
+        const ExcelJS = (await import('exceljs')).default;
+        const wb = new ExcelJS.Workbook();
+        await wb.xlsx.load(await file.arrayBuffer());
+        const ws = wb.worksheets[0];
+        if (!ws) throw new Error('Excel sayfası bulunamadı.');
+        ws.eachRow((row, rowNum) => {
+          const vals = (Array.isArray(row.values) ? row.values.slice(1) : []).map((v) => String(v ?? '').trim());
+          if (rowNum === 1 && /no|numara|öğrenci/i.test(vals[0] || '')) return;
+          if (vals.length >= 2 && vals[0] && vals[1]) {
+            const fullName = vals.length >= 3 && vals[2] ? `${vals[1]} ${vals[2]}` : vals[1];
+            students.push({ student_no: vals[0], full_name: fullName, surname: vals[2] || undefined });
+          }
+        });
+      }
+      if (students.length === 0) {
+        setErrorMsg('Dosyada geçerli öğrenci satırı bulunamadı (1. sütun Öğrenci No, 2. sütun Ad Soyad).');
+        return;
+      }
+      const res = await apiFetch<{ imported: number }>('/api/documents/enrollments/import', {
+        method: 'POST',
+        body: JSON.stringify({ course_id: splitData.course.id, students }),
+      });
+      toast.success(`${res.imported} öğrenci Excel/CSV dosyasından aktarıldı.`);
+      if (selectedExamId) await loadSplit(selectedExamId, sortBy);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Excel öğrenci dosyası okunamadı.');
+    }
+  };
+
+  const handleClearStudents = async () => {
+    if (!splitData) return;
+    const ok = await confirmDialog({
+      title: 'Öğrenci Listesini Temizle',
+      message: `${splitData.course.code} ${splitData.course.name} dersine kayıtlı tüm öğrenciler listeden çıkarılsın mı?`,
+      confirmLabel: 'Listeyi Temizle',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await apiFetch<{ removed: number }>(`/api/documents/enrollments/${splitData.course.id}`, {
+        method: 'DELETE',
+      });
+      toast.success(`${res.removed} öğrenci kaydı temizlendi.`);
+      if (selectedExamId) await loadSplit(selectedExamId, sortBy);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Liste temizlenemedi.');
     }
   };
 
@@ -251,7 +322,7 @@ export function DocumentsPage() {
               Öğrenci salon bölme, A4 kapı/yoklama tutanağı, 2'li/4'lü zarf etiketleri, görevlendirme yazısı, kroki ve duyurular.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={docTheme}
               onChange={(e) => setDocTheme(e.target.value as DocTheme)}
@@ -261,6 +332,13 @@ export function DocumentsPage() {
               <option value="odak">Odak / Stüdyo</option>
               <option value="mono">Ekonomik S/B</option>
             </select>
+            <a
+              href={`/api/documents/package/${grid.draft.id}`}
+              className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)]"
+            >
+              <FileArchive className="w-4 h-4 text-[var(--semantic-info)]" />
+              Toplu Paket (.zip)
+            </a>
             <button
               type="button"
               onClick={() => window.print()}
@@ -349,34 +427,63 @@ export function DocumentsPage() {
       {/* TAB 1: STUDENT IMPORT & ROOM SPLIT */}
       {tab === 'split' && splitData && (
         <div className="space-y-4">
-          <div className="no-print surface-card p-4 space-y-2.5">
-            <div className="text-[13px] font-bold">
-              Öğrenci Listesi Yapıştır (Öğrenci No [Tab/Virgül] Ad Soyad)
+          {canEdit && (
+            <div className="no-print surface-card p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[13px] font-bold">
+                  Öğrenci Listesi Yükle (OBS Excel / CSV veya Yapıştır)
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="h-8 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer">
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-[var(--semantic-success)]" />
+                    Excel / CSV Seç
+                    <input
+                      type="file"
+                      accept=".xlsx,.csv,.txt"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleImportStudentExcel(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {!splitData.isPlaceholder && (
+                    <button
+                      type="button"
+                      onClick={handleClearStudents}
+                      className="h-8 px-2.5 rounded-lg border border-[var(--border-hairline)] text-[12px] text-[var(--semantic-danger)] hover:bg-[var(--semantic-danger-bg)] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Listeyi Temizle
+                    </button>
+                  )}
+                </div>
+              </div>
+              <textarea
+                rows={4}
+                value={studentPaste}
+                onChange={(e) => setStudentPaste(e.target.value)}
+                placeholder={'250101001\tAhmet Yılmaz\n250101002\tAyşe Çelik\n250101003\tMehmet Şahin'}
+                className="input-field w-full p-2.5 text-[12px] font-mono"
+              />
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  {splitData.isPlaceholder
+                    ? 'Henüz gerçek liste yüklenmedi; önizleme için örnek numaralı liste üretildi.'
+                    : `${splitData.totalStudents} kayıtlı öğrenci salonlara bölündü.`}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleImportStudents}
+                  className="btn-lime h-8 px-3.5 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-black" />
+                  Yapıştırılanı Kaydet
+                </button>
+              </div>
+              {importMsg && <div className="text-[12px] text-[var(--semantic-success)]">{importMsg}</div>}
             </div>
-            <textarea
-              rows={4}
-              value={studentPaste}
-              onChange={(e) => setStudentPaste(e.target.value)}
-              placeholder={'250101001\tAhmet Yılmaz\n250101002\tAyşe Çelik\n250101003\tMehmet Şahin'}
-              className="input-field w-full p-2.5 text-[12px] font-mono"
-            />
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[var(--text-secondary)]">
-                {splitData.isPlaceholder
-                  ? 'Henüz gerçek liste yüklenmedi; önizleme için örnek numaralı liste üretildi.'
-                  : `${splitData.totalStudents} kayıtlı öğrenci salonlara bölündü.`}
-              </span>
-              <button
-                type="button"
-                onClick={handleImportStudents}
-                className="btn-lime h-8 px-3.5 text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5 text-black" />
-                Listeyi Kaydet ve Böl
-              </button>
-            </div>
-            {importMsg && <div className="text-[12px] text-[var(--semantic-success)]">{importMsg}</div>}
-          </div>
+          )}
 
           {splitData.rooms.length === 0 ? (
             <div className="surface-card p-6 text-center text-[13px] text-[var(--semantic-warning)]">

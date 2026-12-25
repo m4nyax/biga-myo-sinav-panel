@@ -17,8 +17,5 @@
     "typecheck": "npm run typecheck --workspace=shared && npm run typecheck --workspace=server && npm run typecheck --workspace=client",
     "test": "npm run test --workspace=shared",
     "start": "node server/dist/index.js"
-  },
-  "allowScripts": {
-    "better-sqlite3@11.10.0": true
   }
 }

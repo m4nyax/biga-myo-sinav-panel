@@ -6,6 +6,7 @@ import { apiFetch } from '../lib/api';
 
 const QUICK_PAGES = [
   { to: '/', label: 'Genel Bakış' },
+  { to: '/gorevlerim', label: 'Benim Görevlerim' },
   { to: '/bolumler', label: 'Bölümler ve Programlar' },
   { to: '/hocalar', label: 'Öğretim Elemanları' },
   { to: '/dersler', label: 'Dersler ve Ortak Gruplar' },

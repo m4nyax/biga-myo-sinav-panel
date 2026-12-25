@@ -1,7 +1,9 @@
 import type { FastifyInstance } from 'fastify';
+import { EXAM_TYPE_LABELS, formatTrDate } from '@sinav-panel/shared';
 import { getDb } from '../db/connection.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { writeAuditLog } from '../utils/audit.js';
+import { buildZipBuffer, type ZipEntryInput } from '../utils/zip.js';
 import { loadSchedulerContext } from './scheduler.js';
 
 interface StudentRow {
@@ -12,9 +14,15 @@ interface StudentRow {
   program_id: number | null;
 }
 
-function formatTrDate(iso: string): string {
-  const [y, m, d] = iso.split('-');
-  return d && m && y ? `${d}.${m}.${y}` : iso;
+function csvCell(val: unknown): string {
+  const s = String(val ?? '');
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function toUtf8BomCsv(headers: string[], rows: unknown[][]): string {
+  const lines = [headers.map(csvCell).join(';'), ...rows.map((r) => r.map(csvCell).join(';'))];
+  return `\uFEFF${lines.join('\r\n')}`;
 }
 
 export async function documentsRoutes(app: FastifyInstance): Promise<void> {
@@ -69,6 +77,203 @@ export async function documentsRoutes(app: FastifyInstance): Promise<void> {
       return { imported };
     }
   );
+
+  // Clear / reset enrolled students for a course
+  app.delete(
+    '/api/documents/enrollments/:courseId',
+    { preHandler: [requireAuth, requireRole(['admin', 'department_head'])] },
+    async (request, reply) => {
+      const courseId = Number((request.params as { courseId: string }).courseId);
+      const db = getDb();
+      const course = db
+        .prepare('SELECT id, code, name FROM courses WHERE id = ? AND deleted_at IS NULL')
+        .get(courseId) as { id: number; code: string; name: string } | undefined;
+      if (!course) return reply.code(404).send({ error: 'Ders bulunamadı.' });
+
+      const res = db.prepare('DELETE FROM course_enrollments WHERE course_id = ?').run(courseId);
+      writeAuditLog(db, {
+        userId: request.currentUser!.id,
+        userName: request.currentUser!.full_name,
+        action: 'CLEAR_ENROLLMENTS',
+        entityType: 'courses',
+        entityId: courseId,
+        summary: `${course.code} ${course.name} öğrenci listesi temizlendi (${res.changes} kayıt).`,
+      });
+      return { ok: true, removed: res.changes };
+    }
+  );
+
+  // One-click Bulk Exam Package (.zip): schedule, invigilators, envelope labels, announcements & per-room door lists
+  app.get('/api/documents/package/:draftId', { preHandler: [requireAuth] }, async (request, reply) => {
+    const draftId = Number((request.params as { draftId: string }).draftId);
+    const loaded = loadSchedulerContext(draftId);
+    if (!loaded) return reply.code(404).send({ error: 'Taslak bulunamadı.' });
+
+    const { draft, ctx, hydratedExams } = loaded;
+    const db = getDb();
+    const courseMap = new Map(ctx.courses.map((c) => [c.id, c]));
+    const programMap = new Map(ctx.programs.map((p) => [p.id, p]));
+    const roomMap = new Map(ctx.rooms.map((r) => [r.id, r]));
+    const instMap = new Map(ctx.instructors.map((i) => [i.id, i]));
+
+    const sortedExams = [...hydratedExams].sort((a, b) =>
+      a.exam_date !== b.exam_date ? a.exam_date.localeCompare(b.exam_date) : a.start_time.localeCompare(b.start_time)
+    );
+
+    const entries: ZipEntryInput[] = [];
+
+    // 1. Master schedule CSV
+    const scheduleRows = sortedExams.map((ex) => {
+      const c = courseMap.get(ex.course_id);
+      const p = c ? programMap.get(c.program_id) : undefined;
+      const roomsStr = ex.rooms
+        .map((r) => `${roomMap.get(r.room_id)?.code || r.room_id} (${r.allocated_count})`)
+        .join(', ');
+      const invStr = ex.invigilators
+        .map((iv) => {
+          const i = instMap.get(iv.instructor_id);
+          return i ? `${i.title} ${i.full_name}` : '';
+        })
+        .filter(Boolean)
+        .join(', ');
+      return [
+        formatTrDate(ex.exam_date),
+        ex.start_time,
+        `${ex.duration_min} dk`,
+        p ? `${p.code} - ${p.name}` : '',
+        c?.code || '',
+        c?.name || '',
+        c ? EXAM_TYPE_LABELS[c.exam_type] : '',
+        roomsStr || '—',
+        invStr || '—',
+      ];
+    });
+    entries.push({
+      name: '00-Genel-Sinav-Programi.csv',
+      content: toUtf8BomCsv(
+        ['Tarih', 'Saat', 'Süre', 'Program', 'Ders Kodu', 'Ders Adı', 'Tür', 'Salonlar', 'Gözetmenler'],
+        scheduleRows
+      ),
+    });
+
+    // 2. Invigilator duties CSV
+    const dutyRows: unknown[][] = [];
+    for (const ex of sortedExams) {
+      const c = courseMap.get(ex.course_id);
+      for (const iv of ex.invigilators) {
+        const inst = instMap.get(iv.instructor_id);
+        const rm = iv.room_id ? roomMap.get(iv.room_id) : undefined;
+        dutyRows.push([
+          inst ? `${inst.title} ${inst.full_name}` : `#${iv.instructor_id}`,
+          formatTrDate(ex.exam_date),
+          ex.start_time,
+          `${ex.duration_min} dk`,
+          c ? `${c.code} ${c.name}` : '',
+          rm ? `${rm.code} (${rm.name})` : '—',
+          iv.role === 'primary' ? 'Asıl' : iv.role === 'assistant' ? 'Yardımcı' : 'Jüri',
+        ]);
+      }
+    }
+    entries.push({
+      name: '01-Gozetmen-Gorevleri.csv',
+      content: toUtf8BomCsv(['Öğretim Elemanı', 'Tarih', 'Saat', 'Süre', 'Ders', 'Salon', 'Görev'], dutyRows),
+    });
+
+    // 3. Envelope labels CSV
+    const envelopeRows: unknown[][] = [];
+    for (const ex of sortedExams) {
+      const c = courseMap.get(ex.course_id);
+      if (!c) continue;
+      for (const a of ex.rooms) {
+        const rm = roomMap.get(a.room_id);
+        const invs = ex.invigilators
+          .filter((iv) => iv.room_id === a.room_id || iv.room_id === null)
+          .map((iv) => instMap.get(iv.instructor_id)?.full_name)
+          .filter(Boolean)
+          .join(', ');
+        envelopeRows.push([
+          formatTrDate(ex.exam_date),
+          ex.start_time,
+          `${ex.duration_min} dk`,
+          c.code,
+          c.name,
+          rm ? `${rm.code} (${rm.name})` : `#${a.room_id}`,
+          a.allocated_count,
+          invs || 'Belirlenmedi',
+        ]);
+      }
+    }
+    entries.push({
+      name: '02-Zarf-Etiketleri.csv',
+      content: toUtf8BomCsv(
+        ['Tarih', 'Saat', 'Süre', 'Ders Kodu', 'Ders Adı', 'Salon', 'Öğrenci Sayısı', 'Gözetmen'],
+        envelopeRows
+      ),
+    });
+
+    // 4. Per-room door lists CSV
+    const studentStmt = db.prepare(`
+      SELECT s.student_no, s.full_name, s.surname
+      FROM students s
+      JOIN course_enrollments ce ON ce.student_id = s.id
+      WHERE ce.course_id = ? AND s.deleted_at IS NULL
+    `);
+
+    for (const ex of sortedExams) {
+      const c = courseMap.get(ex.course_id);
+      if (!c || ex.rooms.length === 0) continue;
+      let students = studentStmt.all(c.id) as Array<{ student_no: string; full_name: string; surname: string }>;
+      if (students.length === 0) {
+        students = Array.from({ length: c.student_count }, (_, idx) => ({
+          student_no: `250${String(c.id).padStart(2, '0')}${String(idx + 1).padStart(3, '0')}`,
+          full_name: `Öğrenci ${idx + 1}`,
+          surname: `Öğrenci ${String(idx + 1).padStart(3, '0')}`,
+        }));
+      }
+      students.sort((a, b) => {
+        const sc = a.surname.localeCompare(b.surname, 'tr');
+        return sc !== 0 ? sc : a.full_name.localeCompare(b.full_name, 'tr');
+      });
+
+      let cursor = 0;
+      ex.rooms.forEach((alloc, idx) => {
+        const rm = roomMap.get(alloc.room_id);
+        const take = idx === ex.rooms.length - 1 ? students.length - cursor : alloc.allocated_count;
+        const slice = students.slice(cursor, cursor + Math.max(0, take));
+        cursor += slice.length;
+        const safeCode = c.code.replace(/[^A-Za-z0-9_-]/g, '_');
+        const safeRoom = (rm?.code || `Salon_${alloc.room_id}`).replace(/[^A-Za-z0-9_-]/g, '_');
+        entries.push({
+          name: `kapi-listeleri/${safeCode}-${safeRoom}.csv`,
+          content: toUtf8BomCsv(
+            ['Sıra', 'Öğrenci No', 'Adı Soyadı', 'İmza'],
+            slice.map((st, sIdx) => [sIdx + 1, st.student_no, st.full_name, ''])
+          ),
+        });
+      });
+    }
+
+    // 5. Summary announcement text
+    const termTitle = `${ctx.term.academic_year} ${ctx.term.semester} ${ctx.term.exam_kind}`;
+    const txtLines = [
+      `BİGA MESLEK YÜKSEKOKULU — ${termTitle.toUpperCase()} SINAV PAKETİ`,
+      `Taslak: ${draft.name} (${draft.version_label})`,
+      `Toplam Sınav: ${sortedExams.length}`,
+      '',
+      ...sortedExams.map((ex) => {
+        const c = courseMap.get(ex.course_id);
+        const rCodes = ex.rooms.map((r) => roomMap.get(r.room_id)?.code).filter(Boolean).join(', ');
+        return `• ${formatTrDate(ex.exam_date)} ${ex.start_time} — ${c?.code} ${c?.name} [${rCodes || '—'}]`;
+      }),
+    ];
+    entries.push({ name: '03-Duyuru-Metni.txt', content: txtLines.join('\r\n') });
+
+    const zipBuf = buildZipBuffer(entries);
+    const fileSlug = `Biga-MYO-${ctx.term.academic_year}-${ctx.term.exam_kind}-Sinav-Paketi.zip`.replace(/\s+/g, '-');
+    reply.header('Content-Type', 'application/zip');
+    reply.header('Content-Disposition', `attachment; filename="${fileSlug}"`);
+    return reply.send(zipBuf);
+  });
 
   // Split students across allocated rooms for an exam (Turkish surname or student_no sort)
   app.post('/api/documents/exams/:id/split-students', { preHandler: [requireAuth] }, async (request, reply) => {

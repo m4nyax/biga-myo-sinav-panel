@@ -39,6 +39,43 @@ export async function weeklyRoutes(app: FastifyInstance): Promise<void> {
       }
       const b = parsed.data;
       const db = getDb();
+
+      // Overlap conflict check for same program, instructor, or room on the same day
+      const sameDayRows = db
+        .prepare(
+          `SELECT id, program_id, instructor_id, room_id, start_time, end_time
+           FROM weekly_schedule_items
+           WHERE term_id = ? AND day_of_week = ? AND deleted_at IS NULL`
+        )
+        .all(b.term_id, b.day_of_week) as Array<{
+        id: number;
+        program_id: number;
+        instructor_id: number | null;
+        room_id: number | null;
+        start_time: string;
+        end_time: string;
+      }>;
+
+      for (const row of sameDayRows) {
+        const overlaps = b.start_time < row.end_time && row.start_time < b.end_time;
+        if (!overlaps) continue;
+        if (row.program_id === b.program_id) {
+          return reply.code(409).send({
+            error: `Bu programın aynı gün ${row.start_time}–${row.end_time} saatlerinde başka bir dersi var.`,
+          });
+        }
+        if (b.instructor_id && row.instructor_id === b.instructor_id) {
+          return reply.code(409).send({
+            error: `Seçilen öğretim elemanının ${row.start_time}–${row.end_time} saatlerinde başka bir dersi var.`,
+          });
+        }
+        if (b.room_id && row.room_id === b.room_id) {
+          return reply.code(409).send({
+            error: `Seçilen salon ${row.start_time}–${row.end_time} saatlerinde dolu.`,
+          });
+        }
+      }
+
       const res = db
         .prepare(
           `INSERT INTO weekly_schedule_items (term_id, program_id, course_id, instructor_id, room_id, day_of_week, start_time, end_time)

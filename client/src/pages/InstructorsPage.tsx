@@ -19,7 +19,9 @@ import type {
 } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
 import { ExcelImportModal } from '../components/ExcelImportModal';
+import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
+import { confirmDialog, toast } from '../store/uiStore';
 
 const WEEKDAYS = [
   { num: 1, label: 'Pazartesi' },
@@ -31,6 +33,8 @@ const WEEKDAYS = [
 const DEFAULT_SESSIONS = ['09:00', '10:30', '13:30', '15:00'];
 
 export function InstructorsPage() {
+  const user = useAuthStore((s) => s.user);
+  const canEdit = user?.role === 'admin' || user?.role === 'department_head';
   const terms = useSettingsStore((s) => s.terms);
   const activeTermId = useSettingsStore((s) => s.activeTermId);
   const activeTerm = terms.find((t) => t.id === activeTermId) || terms[0] || null;
@@ -108,24 +112,43 @@ export function InstructorsPage() {
   };
 
   const copyAvailabilityLink = async (inst: InstructorDTO) => {
-    const url = `${window.location.origin}/musaitlik/${inst.availability_token}`;
-    await navigator.clipboard.writeText(url);
-    setCopiedId(inst.id);
-    setTimeout(() => setCopiedId(null), 2000);
+    try {
+      const url = `${window.location.origin}/musaitlik/${inst.availability_token}`;
+      await navigator.clipboard.writeText(url);
+      setCopiedId(inst.id);
+      toast.success('Müsaitlik linki panoya kopyalandı.');
+      setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      toast.error('Panoya kopyalama izni reddedildi.');
+    }
   };
 
   const regenerateToken = async (inst: InstructorDTO) => {
-    if (!confirm('Kişisel müsaitlik linki yenilensin mi? Eski link geçersiz olacaktır.')) return;
-    await apiFetch(`/api/academic/instructors/${inst.id}/token/regenerate`, { method: 'POST' });
-    await loadData();
+    const ok = await confirmDialog({
+      title: 'Müsaitlik Linkini Yenile',
+      message: 'Kişisel müsaitlik linki yenilensin mi? Eski link geçersiz olacaktır.',
+      confirmLabel: 'Yenile',
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/academic/instructors/${inst.id}/token/regenerate`, { method: 'POST' });
+      toast.success('Müsaitlik linki yenilendi.');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Link yenilenemedi.');
+    }
   };
 
   const toggleLock = async (inst: InstructorDTO) => {
-    await apiFetch(`/api/academic/instructors/${inst.id}/lock`, {
-      method: 'PATCH',
-      body: JSON.stringify({ locked: !inst.availability_locked }),
-    });
-    await loadData();
+    try {
+      await apiFetch(`/api/academic/instructors/${inst.id}/lock`, {
+        method: 'PATCH',
+        body: JSON.stringify({ locked: !inst.availability_locked }),
+      });
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Kilit durumu güncellenemedi.');
+    }
   };
 
   const saveInstructor = async (e: React.FormEvent) => {
@@ -167,10 +190,21 @@ export function InstructorsPage() {
   };
 
   const deleteInstructor = async (inst: InstructorDTO) => {
-    if (!confirm(`"${inst.title} ${inst.full_name}" çöp kutusuna taşınsın mı?`)) return;
-    await apiFetch(`/api/academic/instructors/${inst.id}`, { method: 'DELETE' });
-    if (selectedId === inst.id) setSelectedId(null);
-    await loadData();
+    const ok = await confirmDialog({
+      title: 'Öğretim Elemanını Sil',
+      message: `"${inst.title} ${inst.full_name}" çöp kutusuna taşınsın mı?`,
+      confirmLabel: 'Çöp Kutusuna Taşı',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/academic/instructors/${inst.id}`, { method: 'DELETE' });
+      if (selectedId === inst.id) setSelectedId(null);
+      toast.success('Öğretim elemanı çöp kutusuna taşındı.');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Silme işlemi başarısız.');
+    }
   };
 
   const filtered = instructors.filter((i) =>
@@ -186,27 +220,29 @@ export function InstructorsPage() {
             Akademik kadro, gözetmenlik muafiyeti, günlük görev sınırı ve tıklamalı müsaitlik ızgarası.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setImportOpen(true)}
-            className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Excel'den Aktar
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setError(null);
-              setModal({ title: 'Öğr. Gör.', full_name: '', can_invigilate: true, max_daily_tasks: 2 });
-            }}
-            className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
-          >
-            <Plus className="w-4 h-4 text-black" />
-            Yeni Öğretim Elemanı
-          </button>
-        </div>
+        {canEdit && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Excel'den Aktar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setModal({ title: 'Öğr. Gör.', full_name: '', can_invigilate: true, max_daily_tasks: 2 });
+              }}
+              className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
+            >
+              <Plus className="w-4 h-4 text-black" />
+              Yeni Öğretim Elemanı
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

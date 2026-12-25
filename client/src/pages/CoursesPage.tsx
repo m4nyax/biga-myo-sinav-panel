@@ -10,12 +10,16 @@ import {
 } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
 import { ExcelImportModal } from '../components/ExcelImportModal';
+import { useAuthStore } from '../store/authStore';
+import { confirmDialog, toast } from '../store/uiStore';
 
 const ROOM_TAGS = ['Bilgisayar', 'Çizim Masası', 'Atölye', 'Projeksiyon'];
 const RULE_TAGS = ['Hesap Makinesi Serbest', 'Açık Kaynak', 'Çizim Takımı Gerekli'];
 const DURATIONS = [45, 60, 90, 120];
 
 export function CoursesPage() {
+  const user = useAuthStore((s) => s.user);
+  const canEdit = user?.role === 'admin' || user?.role === 'department_head';
   const [courses, setCourses] = useState<CourseDTO[]>([]);
   const [programs, setPrograms] = useState<ProgramDTO[]>([]);
   const [instructors, setInstructors] = useState<InstructorDTO[]>([]);
@@ -98,9 +102,20 @@ export function CoursesPage() {
   };
 
   const deleteCourse = async (c: CourseDTO) => {
-    if (!confirm(`"${c.code} ${c.name}" dersi çöp kutusuna taşınsın mı?`)) return;
-    await apiFetch(`/api/academic/courses/${c.id}`, { method: 'DELETE' });
-    await loadData();
+    const ok = await confirmDialog({
+      title: 'Dersi Sil',
+      message: `"${c.code} ${c.name}" dersi çöp kutusuna taşınsın mı?`,
+      confirmLabel: 'Çöp Kutusuna Taşı',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/academic/courses/${c.id}`, { method: 'DELETE' });
+      toast.success(`"${c.code}" çöp kutusuna taşındı.`);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Ders silinemedi.');
+    }
   };
 
   const createGroup = async (e: React.FormEvent) => {
@@ -146,45 +161,47 @@ export function CoursesPage() {
             Sınav süresi, türü, ortak ders bağlantıları ve salon donanım etiketleri.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setGroupModalOpen(true)}
-            className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
-          >
-            <Link2 className="w-3.5 h-3.5 text-[var(--semantic-info)]" />
-            Ortak Grup ({commonGroups.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setImportOpen(true)}
-            className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Excel'den Aktar
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setError(null);
-              setModal({
-                code: '',
-                name: '',
-                program_id: programs[0]?.id,
-                instructor_ids: [],
-                student_count: 35,
-                exam_duration_min: 60,
-                exam_type: 'written',
-                rule_tags: [],
-                required_room_tags: [],
-              });
-            }}
-            className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
-          >
-            <Plus className="w-4 h-4 text-black" />
-            Yeni Ders
-          </button>
-        </div>
+        {canEdit && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setGroupModalOpen(true)}
+              className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              <Link2 className="w-3.5 h-3.5 text-[var(--semantic-info)]" />
+              Ortak Grup ({commonGroups.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Excel'den Aktar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setModal({
+                  code: '',
+                  name: '',
+                  program_id: programs[0]?.id,
+                  instructor_ids: [],
+                  student_count: 35,
+                  exam_duration_min: 60,
+                  exam_type: 'written',
+                  rule_tags: [],
+                  required_room_tags: [],
+                });
+              }}
+              className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
+            >
+              <Plus className="w-4 h-4 text-black" />
+              Yeni Ders
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Filters */}

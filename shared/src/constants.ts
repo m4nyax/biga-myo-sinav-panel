@@ -59,3 +59,12 @@ export const DEFAULT_SIGNATORIES = [
   { role: 'Bölüm Başkanı', title: 'Dr. Öğr. Üyesi', name: 'Bölüm Başkanı' },
   { role: 'Onay', title: 'Müdür', name: 'Yüksekokul Müdürü' },
 ];
+
+export function formatTrDate(iso: string): string {
+  const [y, m, d] = (iso || '').split('-');
+  return d && m && y ? `${d}.${m}.${y}` : iso;
+}
+
+export function escapeIcsText(s: string): string {
+  return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+}

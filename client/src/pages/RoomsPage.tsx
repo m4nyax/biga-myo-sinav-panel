@@ -8,6 +8,8 @@ import {
 } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
 import { ExcelImportModal } from '../components/ExcelImportModal';
+import { useAuthStore } from '../store/authStore';
+import { confirmDialog, toast } from '../store/uiStore';
 
 const FEATURE_OPTIONS = ['Projeksiyon', 'Klima', 'Bilgisayar', 'Çizim Masası', 'Atölye', 'Ses Sistemi', 'Güç Kaynağı'];
 const STATUS_LABELS: Record<RoomStatus, { label: string; cls: string }> = {
@@ -17,6 +19,8 @@ const STATUS_LABELS: Record<RoomStatus, { label: string; cls: string }> = {
 };
 
 export function RoomsPage() {
+  const user = useAuthStore((s) => s.user);
+  const canEdit = user?.role === 'admin' || user?.role === 'department_head';
   const [rooms, setRooms] = useState<RoomDTO[]>([]);
   const [modal, setModal] = useState<Partial<RoomDTO> | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -63,9 +67,20 @@ export function RoomsPage() {
   };
 
   const deleteRoom = async (r: RoomDTO) => {
-    if (!confirm(`"${r.code} — ${r.name}" çöp kutusuna taşınsın mı?`)) return;
-    await apiFetch(`/api/academic/rooms/${r.id}`, { method: 'DELETE' });
-    await loadData();
+    const ok = await confirmDialog({
+      title: 'Dersliği Sil',
+      message: `"${r.code} — ${r.name}" çöp kutusuna taşınsın mı?`,
+      confirmLabel: 'Çöp Kutusuna Taşı',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/academic/rooms/${r.id}`, { method: 'DELETE' });
+      toast.success(`"${r.code}" çöp kutusuna taşındı.`);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Derslik silinemedi.');
+    }
   };
 
   const toggleFeature = (feat: string) => {
@@ -88,38 +103,40 @@ export function RoomsPage() {
             <strong className="text-[var(--text-primary)]">{totalExamCap}</strong>
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setImportOpen(true)}
-            className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Excel'den Aktar
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setError(null);
-              setModal({
-                building: 'Ana Bina',
-                code: '',
-                name: '',
-                room_type: 'classroom',
-                normal_capacity: 44,
-                exam_capacity: 24,
-                features: [],
-                status: 'active',
-                rows_count: 6,
-                cols_count: 4,
-              });
-            }}
-            className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
-          >
-            <Plus className="w-4 h-4 text-black" />
-            Yeni Derslik
-          </button>
-        </div>
+        {canEdit && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Excel'den Aktar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setModal({
+                  building: 'Ana Bina',
+                  code: '',
+                  name: '',
+                  room_type: 'classroom',
+                  normal_capacity: 44,
+                  exam_capacity: 24,
+                  features: [],
+                  status: 'active',
+                  rows_count: 6,
+                  cols_count: 4,
+                });
+              }}
+              className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
+            >
+              <Plus className="w-4 h-4 text-black" />
+              Yeni Derslik
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="flex items-center gap-2">

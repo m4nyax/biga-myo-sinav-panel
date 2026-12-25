@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Download, FileText, Trash2, Upload } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
+import { confirmDialog, toast } from '../store/uiStore';
 
 interface TrackingItem {
   course_id: number;
@@ -34,48 +36,62 @@ const TRACK_COLS: Array<{ key: keyof Pick<TrackingItem, 'questions_ready' | 'env
 ];
 
 export function TrackingPage() {
+  const user = useAuthStore((s) => s.user);
+  const canEdit = user?.role === 'admin' || user?.role === 'department_head';
   const activeTermId = useSettingsStore((s) => s.activeTermId);
+  const termsLoaded = useSettingsStore((s) => s.termsLoaded);
   const [items, setItems] = useState<TrackingItem[]>([]);
   const [files, setFiles] = useState<ArchivedFile[]>([]);
   const [uploading, setUploading] = useState(false);
 
   const loadData = useCallback(async () => {
-    const [aRes, tRes] = await Promise.all([
-      apiFetch<{ files: ArchivedFile[] }>('/api/documents/archives'),
-      activeTermId
-        ? apiFetch<{ items: TrackingItem[] }>(`/api/documents/tracking/${activeTermId}`)
-        : Promise.resolve({ items: [] }),
-    ]);
-    setFiles(aRes.files);
-    setItems(tRes.items);
+    try {
+      const [aRes, tRes] = await Promise.all([
+        apiFetch<{ files: ArchivedFile[] }>('/api/documents/archives'),
+        activeTermId
+          ? apiFetch<{ items: TrackingItem[] }>(`/api/documents/tracking/${activeTermId}`)
+          : Promise.resolve({ items: [] }),
+      ]);
+      setFiles(aRes.files);
+      setItems(tRes.items);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Takip verileri yüklenemedi.');
+    }
   }, [activeTermId]);
 
   useEffect(() => {
+    if (!termsLoaded) return;
     loadData();
-  }, [loadData]);
+  }, [loadData, termsLoaded]);
 
   const toggleFlag = async (
     item: TrackingItem,
     key: 'questions_ready' | 'envelope_delivered' | 'exam_held' | 'graded' | 'obs_entered'
   ) => {
-    if (!activeTermId) return;
+    if (!activeTermId || !canEdit) return;
+    const prev = item;
     const updated: TrackingItem = { ...item, [key]: !item[key] };
-    setItems((prev) => prev.map((x) => (x.course_id === item.course_id ? updated : x)));
-    await apiFetch(`/api/documents/tracking/${item.course_id}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        term_id: activeTermId,
-        questions_ready: updated.questions_ready,
-        envelope_delivered: updated.envelope_delivered,
-        exam_held: updated.exam_held,
-        graded: updated.graded,
-        obs_entered: updated.obs_entered,
-      }),
-    });
+    setItems((list) => list.map((x) => (x.course_id === item.course_id ? updated : x)));
+    try {
+      await apiFetch(`/api/documents/tracking/${item.course_id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          term_id: activeTermId,
+          questions_ready: updated.questions_ready,
+          envelope_delivered: updated.envelope_delivered,
+          exam_held: updated.exam_held,
+          graded: updated.graded,
+          obs_entered: updated.obs_entered,
+        }),
+      });
+    } catch (err) {
+      setItems((list) => list.map((x) => (x.course_id === item.course_id ? prev : x)));
+      toast.error(err instanceof Error ? err.message : 'Durum güncellenemedi.');
+    }
   };
 
   const handleUpload = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || !canEdit) return;
     setUploading(true);
     try {
       const fd = new FormData();
@@ -85,15 +101,30 @@ export function TrackingPage() {
       fd.append('file', file);
       await apiFetch('/api/documents/archives', { method: 'POST', body: fd });
       await loadData();
+      toast.success('Belge arşive yüklendi.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Belge yüklenemedi.');
     } finally {
       setUploading(false);
     }
   };
 
   const deleteArchive = async (id: number) => {
-    if (!confirm('Bu arşiv belgesi silinsin mi?')) return;
-    await apiFetch(`/api/documents/archives/${id}`, { method: 'DELETE' });
-    await loadData();
+    if (!canEdit) return;
+    const ok = await confirmDialog({
+      title: 'Arşiv belgesi silinsin mi?',
+      message: 'Bu belge arşivden kalıcı olarak kaldırılacak.',
+      confirmLabel: 'Evet, Sil',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/documents/archives/${id}`, { method: 'DELETE' });
+      await loadData();
+      toast.success('Arşiv belgesi silindi.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Belge silinemedi.');
+    }
   };
 
   const totalChecks = items.length * TRACK_COLS.length;
@@ -142,8 +173,9 @@ export function TrackingPage() {
                     <input
                       type="checkbox"
                       checked={item[col.key]}
+                      disabled={!canEdit}
                       onChange={() => toggleFlag(item, col.key)}
-                      className="w-4 h-4 accent-[#059669] cursor-pointer"
+                      className={`w-4 h-4 accent-[#059669] ${canEdit ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}
                     />
                   </td>
                 ))}
@@ -169,16 +201,21 @@ export function TrackingPage() {
               İmzalı sınav programları, tutanaklar ve resmi yazıları dönem bazlı arşivleyin.
             </p>
           </div>
-          <label className="btn-lime h-9 px-4 inline-flex items-center gap-1.5 text-[13px] cursor-pointer">
-            <Upload className="w-4 h-4 text-black" />
-            {uploading ? 'Yükleniyor...' : 'PDF / Belge Yükle'}
-            <input
-              type="file"
-              accept=".pdf,.xlsx,.docx,.png,.jpg"
-              className="hidden"
-              onChange={(e) => handleUpload(e.target.files?.[0])}
-            />
-          </label>
+          {canEdit && (
+            <label className="btn-lime h-9 px-4 inline-flex items-center gap-1.5 text-[13px] cursor-pointer">
+              <Upload className="w-4 h-4 text-black" />
+              {uploading ? 'Yükleniyor...' : 'PDF / Belge Yükle'}
+              <input
+                type="file"
+                accept=".pdf,.xlsx,.docx,.png,.jpg"
+                className="hidden"
+                onChange={(e) => {
+                  handleUpload(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          )}
         </div>
 
         <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
@@ -206,13 +243,15 @@ export function TrackingPage() {
                     <Download className="w-3.5 h-3.5" />
                     İndir
                   </a>
-                  <button
-                    type="button"
-                    onClick={() => deleteArchive(f.id)}
-                    className="p-1.5 rounded hover:bg-[var(--semantic-danger-bg)] hover:text-[var(--semantic-danger)] text-[var(--text-secondary)] cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => deleteArchive(f.id)}
+                      className="p-1.5 rounded hover:bg-[var(--semantic-danger-bg)] hover:text-[var(--semantic-danger)] text-[var(--text-secondary)] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))

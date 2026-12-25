@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react';
-import * as XLSX from 'xlsx';
 import { AlertCircle, CheckCircle2, ClipboardPaste, FileSpreadsheet, Upload, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
@@ -132,10 +131,69 @@ export function ExcelImportModal({ entity, onClose, onImported }: ExcelImportMod
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
     try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt')) {
+        const text = await file.text();
+        const lines = text
+          .replace(/^\uFEFF/, '')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        if (lines.length < 2) {
+          setParseError('CSV dosyasında en az 1 başlık ve 1 veri satırı olmalıdır.');
+          return;
+        }
+        const delimiter = lines[0].includes('\t') ? '\t' : lines[0].includes(';') ? ';' : ',';
+        const headers = lines[0].split(delimiter).map((h) => h.replace(/^"|"$/g, '').trim());
+        const json: Record<string, unknown>[] = [];
+        for (let i = 1; i < lines.length; i++) {
+          const cells = lines[i].split(delimiter);
+          const obj: Record<string, unknown> = {};
+          headers.forEach((h, idx) => {
+            obj[h] = (cells[idx] ?? '').replace(/^"|"$/g, '').trim();
+          });
+          json.push(obj);
+        }
+        loadRows(json);
+        return;
+      }
+
+      const ExcelJS = (await import('exceljs')).default;
       const buf = await file.arrayBuffer();
-      const wb = XLSX.read(buf, { type: 'array' });
-      const sheet = wb.Sheets[wb.SheetNames[0]];
-      const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buf);
+      const ws = wb.worksheets[0];
+      if (!ws) {
+        setParseError('Excel dosyasında çalışma sayfası bulunamadı.');
+        return;
+      }
+      const headers: string[] = [];
+      const json: Record<string, unknown>[] = [];
+      ws.eachRow((row, rowNumber) => {
+        const vals = Array.isArray(row.values) ? row.values.slice(1) : [];
+        if (rowNumber === 1) {
+          vals.forEach((v, idx) => {
+            const label = String(v ?? '').trim() || `Sütun ${idx + 1}`;
+            headers.push(label);
+          });
+        } else {
+          const obj: Record<string, unknown> = {};
+          let hasAny = false;
+          headers.forEach((h, idx) => {
+            const raw = vals[idx];
+            const cellVal =
+              raw && typeof raw === 'object' && 'text' in raw
+                ? String((raw as { text?: unknown }).text ?? '')
+                : raw && typeof raw === 'object' && 'result' in raw
+                  ? String((raw as { result?: unknown }).result ?? '')
+                  : String(raw ?? '');
+            const trimmed = cellVal.trim();
+            if (trimmed) hasAny = true;
+            obj[h] = trimmed;
+          });
+          if (hasAny) json.push(obj);
+        }
+      });
       loadRows(json);
     } catch {
       setParseError('Dosya okunamadı. Geçerli bir .xlsx veya .csv dosyası seçin.');

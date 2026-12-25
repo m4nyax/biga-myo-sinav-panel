@@ -123,25 +123,38 @@ export async function systemRoutes(app: FastifyInstance): Promise<void> {
     }
   );
 
-  // Global Ctrl+K Search
+  // Global Ctrl+K Search (Turkish case-insensitive via toLocaleLowerCase('tr-TR'))
   app.get('/api/system/search', { preHandler: [requireAuth] }, async (request) => {
-    const q = String((request.query as { q?: string }).q || '').trim();
-    if (q.length < 1) return { results: [] };
+    const rawQ = String((request.query as { q?: string }).q || '').trim();
+    if (rawQ.length < 1) return { results: [] };
 
-    const like = `%${q}%`;
+    const q = rawQ.toLocaleLowerCase('tr-TR');
+    const matches = (...fields: Array<string | null | undefined>) =>
+      fields.some((f) => (f ? f.toLocaleLowerCase('tr-TR').includes(q) : false));
+
     const db = getDb();
     const results: GlobalSearchResultDTO[] = [];
 
-    const depts = db
-      .prepare('SELECT id, name, code FROM departments WHERE deleted_at IS NULL AND (name LIKE ? OR code LIKE ?) LIMIT 5')
-      .all(like, like) as Array<{ id: number; name: string; code: string }>;
+    const depts = (
+      db.prepare('SELECT id, name, code FROM departments WHERE deleted_at IS NULL').all() as Array<{
+        id: number;
+        name: string;
+        code: string;
+      }>
+    )
+      .filter((d) => matches(d.name, d.code))
+      .slice(0, 5);
     for (const d of depts) {
       results.push({ type: 'department', id: d.id, title: d.name, subtitle: `Bölüm • ${d.code}`, route: '/bolumler' });
     }
 
-    const progs = db
-      .prepare('SELECT id, name, code, grade_level, education_type FROM programs WHERE deleted_at IS NULL AND (name LIKE ? OR code LIKE ?) LIMIT 5')
-      .all(like, like) as Array<{ id: number; name: string; code: string; grade_level: number; education_type: string }>;
+    const progs = (
+      db
+        .prepare('SELECT id, name, code, grade_level, education_type FROM programs WHERE deleted_at IS NULL')
+        .all() as Array<{ id: number; name: string; code: string; grade_level: number; education_type: string }>
+    )
+      .filter((p) => matches(p.name, p.code))
+      .slice(0, 5);
     for (const p of progs) {
       results.push({
         type: 'program',
@@ -152,9 +165,13 @@ export async function systemRoutes(app: FastifyInstance): Promise<void> {
       });
     }
 
-    const insts = db
-      .prepare('SELECT id, title, full_name, email FROM instructors WHERE deleted_at IS NULL AND (full_name LIKE ? OR email LIKE ?) LIMIT 6')
-      .all(like, like) as Array<{ id: number; title: string; full_name: string; email: string | null }>;
+    const insts = (
+      db
+        .prepare('SELECT id, title, full_name, email FROM instructors WHERE deleted_at IS NULL')
+        .all() as Array<{ id: number; title: string; full_name: string; email: string | null }>
+    )
+      .filter((i) => matches(i.title, i.full_name, i.email))
+      .slice(0, 6);
     for (const i of insts) {
       results.push({
         type: 'instructor',
@@ -165,9 +182,13 @@ export async function systemRoutes(app: FastifyInstance): Promise<void> {
       });
     }
 
-    const courses = db
-      .prepare('SELECT id, code, name, student_count FROM courses WHERE deleted_at IS NULL AND (code LIKE ? OR name LIKE ?) LIMIT 8')
-      .all(like, like) as Array<{ id: number; code: string; name: string; student_count: number }>;
+    const courses = (
+      db
+        .prepare('SELECT id, code, name, student_count FROM courses WHERE deleted_at IS NULL')
+        .all() as Array<{ id: number; code: string; name: string; student_count: number }>
+    )
+      .filter((c) => matches(c.code, c.name))
+      .slice(0, 8);
     for (const c of courses) {
       results.push({
         type: 'course',
@@ -178,9 +199,13 @@ export async function systemRoutes(app: FastifyInstance): Promise<void> {
       });
     }
 
-    const rooms = db
-      .prepare('SELECT id, code, name, building, exam_capacity FROM rooms WHERE deleted_at IS NULL AND (code LIKE ? OR name LIKE ? OR building LIKE ?) LIMIT 6')
-      .all(like, like, like) as Array<{ id: number; code: string; name: string; building: string; exam_capacity: number }>;
+    const rooms = (
+      db
+        .prepare('SELECT id, code, name, building, exam_capacity FROM rooms WHERE deleted_at IS NULL')
+        .all() as Array<{ id: number; code: string; name: string; building: string; exam_capacity: number }>
+    )
+      .filter((r) => matches(r.code, r.name, r.building))
+      .slice(0, 6);
     for (const r of rooms) {
       results.push({
         type: 'room',
@@ -349,4 +374,125 @@ export async function systemRoutes(app: FastifyInstance): Promise<void> {
 
     return { ok: true, filename, sizeBytes: stat.size };
   });
+
+  // List SQLite backup files on disk (Admin only)
+  app.get('/api/system/backups', { preHandler: [requireAuth, requireRole(['admin'])] }, async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { env } = await import('../env.js');
+
+    const backupDir = path.join(env.dataDir, 'backups');
+    if (!fs.existsSync(backupDir)) return { backups: [] };
+
+    const backups = fs
+      .readdirSync(backupDir)
+      .filter((f) => /\.(db|db\.gz)$/i.test(f))
+      .map((filename) => {
+        const stat = fs.statSync(path.join(backupDir, filename));
+        return {
+          filename,
+          sizeBytes: stat.size,
+          createdAt: stat.mtime.toISOString(),
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    return { backups };
+  });
+
+  // Download a specific SQLite backup file (Admin only)
+  app.get(
+    '/api/system/backups/:filename/download',
+    { preHandler: [requireAuth, requireRole(['admin'])] },
+    async (request, reply) => {
+      const fs = await import('node:fs');
+      const path = await import('node:path');
+      const { env } = await import('../env.js');
+
+      const rawName = String((request.params as { filename: string }).filename || '');
+      const safeName = path.basename(rawName);
+      if (!/^[A-Za-z0-9._-]+\.(db|db\.gz)$/i.test(safeName)) {
+        return reply.code(400).send({ error: 'Geçersiz yedek dosya adı.' });
+      }
+      const fullPath = path.join(env.dataDir, 'backups', safeName);
+      if (!fs.existsSync(fullPath)) {
+        return reply.code(404).send({ error: 'Yedek dosyası bulunamadı.' });
+      }
+
+      reply.header('Content-Type', 'application/octet-stream');
+      reply.header('Content-Disposition', `attachment; filename="${safeName}"`);
+      return reply.send(fs.createReadStream(fullPath));
+    }
+  );
+
+  // Restore from JSON Backup Snapshot (Admin only)
+  app.post(
+    '/api/system/backup/json/restore',
+    { preHandler: [requireAuth, requireRole(['admin'])] },
+    async (request, reply) => {
+      const body = request.body as { tables?: Record<string, Array<Record<string, unknown>>> } | undefined;
+      if (!body || !body.tables || typeof body.tables !== 'object') {
+        return reply.code(400).send({ error: 'Geçersiz JSON yedek dosyası.' });
+      }
+
+      const allowedTables = [
+        'institution_settings',
+        'departments',
+        'programs',
+        'instructors',
+        'instructor_unavailability',
+        'common_course_groups',
+        'courses',
+        'rooms',
+        'exam_terms',
+        'schedule_drafts',
+        'exams',
+        'exam_room_allocations',
+        'exam_invigilators',
+        'students',
+        'course_enrollments',
+        'exam_paper_tracking',
+        'weekly_schedule_items',
+      ];
+
+      const db = getDb();
+      let restoredRows = 0;
+
+      db.pragma('foreign_keys = OFF');
+      try {
+        const tx = db.transaction(() => {
+          for (const table of allowedTables) {
+            const rows = body.tables?.[table];
+            if (!Array.isArray(rows)) continue;
+            const validCols = new Set(
+              (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name)
+            );
+            db.prepare(`DELETE FROM ${table}`).run();
+            for (const row of rows) {
+              const cols = Object.keys(row).filter((k) => validCols.has(k));
+              if (cols.length === 0) continue;
+              const placeholders = cols.map(() => '?').join(', ');
+              db.prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})`).run(
+                ...cols.map((c) => row[c] ?? null)
+              );
+              restoredRows++;
+            }
+          }
+        });
+        tx();
+      } finally {
+        db.pragma('foreign_keys = ON');
+      }
+
+      writeAuditLog(db, {
+        userId: request.currentUser!.id,
+        userName: request.currentUser!.full_name,
+        action: 'JSON_RESTORE',
+        entityType: 'system',
+        summary: `JSON yedeğinden geri yükleme yapıldı (${restoredRows} satır).`,
+      });
+
+      return { ok: true, restoredRows };
+    }
+  );
 }

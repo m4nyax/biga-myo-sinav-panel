@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { CalendarPlus, MapPin, Search } from 'lucide-react';
-import { EXAM_TYPE_LABELS, type ExamType } from '@sinav-panel/shared';
+import { EXAM_TYPE_LABELS, escapeIcsText, formatTrDate, type ExamType } from '@sinav-panel/shared';
 import { BrandLogo } from '../components/BrandLogo';
 
 interface PublicSchedulePayload {
@@ -41,11 +41,6 @@ interface PublicSchedulePayload {
   }>;
 }
 
-function formatTrDate(iso: string): string {
-  const [y, m, d] = iso.split('-');
-  return d && m && y ? `${d}.${m}.${y}` : iso;
-}
-
 export function PublicSchedulePage() {
   const { publicCode } = useParams<{ publicCode: string }>();
   const [data, setData] = useState<PublicSchedulePayload | null>(null);
@@ -69,8 +64,6 @@ export function PublicSchedulePage() {
 
   const downloadIcs = (exams: PublicSchedulePayload['exams']) => {
     const pad = (n: number) => String(n).padStart(2, '0');
-    const esc = (s: string) =>
-      s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
     const lines = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
@@ -89,8 +82,8 @@ export function PublicSchedulePage() {
         `UID:bmyo-pub-${ex.id}-${idx}@biga-sinav.duckdns.org`,
         `DTSTART;TZID=Europe/Istanbul:${fmtDt(startDt)}`,
         `DTEND;TZID=Europe/Istanbul:${fmtDt(endDt)}`,
-        `SUMMARY:${esc(`${ex.course_code} ${ex.course_name}`)}`,
-        `LOCATION:${esc(ex.rooms.map((r) => `${r.code} (${r.building})`).join(', ') || 'Biga MYO')}`,
+        `SUMMARY:${escapeIcsText(`${ex.course_code} ${ex.course_name}`)}`,
+        `LOCATION:${escapeIcsText(ex.rooms.map((r) => `${r.code} (${r.building})`).join(', ') || 'Biga MYO')}`,
         'END:VEVENT'
       );
     });

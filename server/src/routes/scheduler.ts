@@ -715,14 +715,33 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
     return { suggestions };
   });
 
-  // Auto-distribute all unpinned exams
+  // Auto-distribute all unpinned exams (optionally preserving existing invigilators by course_id)
   app.post(
     '/api/scheduler/drafts/:id/auto-distribute',
     { preHandler: [requireAuth, requireRole(['admin', 'department_head'])] },
     async (request, reply) => {
       const draftId = Number((request.params as { id: string }).id);
+      const preserveInvigilators = Boolean(
+        (request.body as { preserve_invigilators?: boolean } | undefined)?.preserve_invigilators
+      );
       const loaded = loadSchedulerContext(draftId);
       if (!loaded) return reply.code(404).send({ error: 'Taslak bulunamadı.' });
+
+      // Save existing invigilator assignments by course_id before wiping unpinned exams
+      const savedInvigByCourse = new Map<
+        number,
+        Array<{ instructor_id: number; role: 'primary' | 'assistant' | 'jury' }>
+      >();
+      if (preserveInvigilators) {
+        for (const ex of loaded.hydratedExams) {
+          if (!ex.is_pinned && ex.invigilators.length > 0) {
+            savedInvigByCourse.set(
+              ex.course_id,
+              ex.invigilators.map((iv) => ({ instructor_id: iv.instructor_id, role: iv.role }))
+            );
+          }
+        }
+      }
 
       const result = autoDistributeExams(loaded.ctx);
       const db = getDb();
@@ -738,6 +757,9 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
         const insRoom = db.prepare(
           'INSERT INTO exam_room_allocations (exam_id, room_id, allocated_count, sort_order) VALUES (?, ?, ?, ?)'
         );
+        const insInv = db.prepare(
+          'INSERT INTO exam_invigilators (exam_id, room_id, instructor_id, role) VALUES (?, ?, ?, ?)'
+        );
 
         for (const ex of result.exams) {
           if (ex.is_pinned) continue;
@@ -752,6 +774,16 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
             ).lastInsertRowid
           );
           ex.rooms.forEach((r, idx) => insRoom.run(newId, r.room_id, r.allocated_count, idx));
+
+          if (preserveInvigilators) {
+            const prevInvs = savedInvigByCourse.get(ex.course_id);
+            if (prevInvs && prevInvs.length > 0) {
+              prevInvs.forEach((iv, idx) => {
+                const roomId = ex.rooms[idx]?.room_id ?? ex.rooms[0]?.room_id ?? null;
+                insInv.run(newId, roomId, iv.instructor_id, iv.role);
+              });
+            }
+          }
         }
       })();
 
@@ -761,7 +793,7 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
         action: 'AUTO_DISTRIBUTE',
         entityType: 'schedule_drafts',
         entityId: draftId,
-        summary: `Otomatik dağıtım tamamlandı: ${result.placedCount} sınav yerleştirildi, ${result.unplaced.length} ders havuzda kaldı.`,
+        summary: `Otomatik dağıtım tamamlandı: ${result.placedCount} sınav yerleştirildi, ${result.unplaced.length} ders havuzda kaldı${preserveInvigilators ? ' (gözetmenler korundu)' : ''}.`,
       });
 
       const refreshed = loadSchedulerContext(draftId)!;
@@ -919,4 +951,116 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
       };
     }
   );
+
+  // Personal Instructor Dashboard ("Benim Görevlerim")
+  app.get('/api/scheduler/my-duties', { preHandler: [requireAuth] }, async (request) => {
+    const termIdParam = (request.query as { termId?: string }).termId;
+    const user = request.currentUser!;
+    const db = getDb();
+
+    // Find linked instructor by email or full_name
+    const allInsts = db
+      .prepare('SELECT * FROM instructors WHERE deleted_at IS NULL')
+      .all() as Array<Record<string, unknown>>;
+
+    const norm = (s: unknown) => String(s ?? '').trim().toLocaleLowerCase('tr-TR');
+    const matched = allInsts.find(
+      (i) =>
+        (i.email && norm(i.email) === norm(user.email_or_username)) ||
+        norm(i.full_name) === norm(user.full_name)
+    );
+
+    let termId = termIdParam ? Number(termIdParam) : null;
+    if (!termId) {
+      const active = db
+        .prepare('SELECT id FROM exam_terms WHERE deleted_at IS NULL ORDER BY is_active DESC, id DESC LIMIT 1')
+        .get() as { id: number } | undefined;
+      termId = active?.id ?? null;
+    }
+
+    if (!matched) {
+      return { instructor: null, term: null, draft: null, duties: [], load: null, unavailability: [] };
+    }
+
+    const instId = Number(matched.id);
+    const instructor = {
+      id: instId,
+      title: String(matched.title),
+      full_name: String(matched.full_name),
+      email: matched.email ? String(matched.email) : null,
+      can_invigilate: Boolean(matched.can_invigilate),
+      max_daily_tasks: Number(matched.max_daily_tasks),
+      availability_locked: Boolean(matched.availability_locked),
+    };
+
+    const unavailability = db
+      .prepare('SELECT * FROM instructor_unavailability WHERE instructor_id = ? AND term_id IS NULL')
+      .all(instId);
+
+    if (!termId) {
+      return { instructor, term: null, draft: null, duties: [], load: null, unavailability };
+    }
+
+    const draftRow = db
+      .prepare(
+        "SELECT id FROM schedule_drafts WHERE term_id = ? AND deleted_at IS NULL ORDER BY CASE WHEN status='published' THEN 0 ELSE 1 END, id DESC LIMIT 1"
+      )
+      .get(termId) as { id: number } | undefined;
+
+    if (!draftRow) {
+      return { instructor, term: null, draft: null, duties: [], load: null, unavailability };
+    }
+
+    const loaded = loadSchedulerContext(draftRow.id);
+    if (!loaded) {
+      return { instructor, term: null, draft: null, duties: [], load: null, unavailability };
+    }
+
+    const courseMap = new Map(loaded.ctx.courses.map((c) => [c.id, c]));
+    const programMap = new Map(loaded.ctx.programs.map((p) => [p.id, p]));
+    const roomMap = new Map(loaded.ctx.rooms.map((r) => [r.id, r]));
+    const loads = computeInstructorLoads(loaded.ctx);
+    const myLoad = loads.find((l) => l.instructor_id === instId) || null;
+
+    const duties = loaded.hydratedExams
+      .filter((ex) => {
+        const c = courseMap.get(ex.course_id);
+        return (
+          Boolean(c && c.instructor_ids.includes(instId)) ||
+          ex.invigilators.some((iv) => iv.instructor_id === instId)
+        );
+      })
+      .map((ex) => {
+        const c = courseMap.get(ex.course_id);
+        const p = c ? programMap.get(c.program_id) : undefined;
+        const myInvs = ex.invigilators.filter((iv) => iv.instructor_id === instId);
+        const isOwner = Boolean(c && c.instructor_ids.includes(instId));
+        return {
+          exam_id: ex.id,
+          exam_date: ex.exam_date,
+          start_time: ex.start_time,
+          duration_min: ex.duration_min,
+          is_modified: ex.is_modified,
+          course_code: c?.code || '',
+          course_name: c?.name || '',
+          exam_type: c?.exam_type || 'written',
+          program_label: p ? `${p.code} — ${p.name}` : '',
+          is_course_owner: isOwner,
+          is_invigilator: myInvs.length > 0,
+          rooms: ex.rooms.map((r) => {
+            const rm = roomMap.get(r.room_id);
+            return rm ? `${rm.code} (${rm.name})` : `#${r.room_id}`;
+          }),
+        };
+      });
+
+    return {
+      instructor,
+      term: loaded.ctx.term,
+      draft: loaded.draft,
+      duties,
+      load: myLoad,
+      unavailability,
+    };
+  });
 }

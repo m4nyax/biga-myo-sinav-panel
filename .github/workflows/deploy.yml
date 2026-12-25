@@ -1,0 +1,51 @@
+name: Build, Test & Deploy to Oracle VM
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Typecheck all workspaces
+        run: npm run typecheck
+
+      - name: Build shared, server, and client
+        run: npm run build
+
+      - name: Deploy to Oracle Cloud VM (isolated sinav-panel)
+        if: ${{ secrets.VM_SSH_KEY != '' }}
+        env:
+          VM_HOST: ${{ secrets.VM_HOST || '92.6.57.145' }}
+          VM_USER: ${{ secrets.VM_USER || 'ubuntu' }}
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+        run: |
+          tar -czf /tmp/dist-bundle.tar.gz \
+            shared/dist server/dist client/dist \
+            deploy/backup.sh deploy/ecosystem.config.cjs deploy/nginx-biga-sinav.conf
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/vm_deploy_key
+          chmod 600 ~/.ssh/vm_deploy_key
+          scp -i ~/.ssh/vm_deploy_key -o StrictHostKeyChecking=accept-new \
+            /tmp/dist-bundle.tar.gz "${VM_USER}@${VM_HOST}:/tmp/dist-bundle.tar.gz"
+          ssh -i ~/.ssh/vm_deploy_key -o StrictHostKeyChecking=accept-new \
+            "${VM_USER}@${VM_HOST}" \
+            "set -e; cd ~/sinav-panel; rm -rf shared/dist server/dist client/dist; tar -xzf /tmp/dist-bundle.tar.gz -C ~/sinav-panel; rm -f /tmp/dist-bundle.tar.gz; chmod +x deploy/backup.sh; pm2 reload sinav-panel --update-env; sleep 2; curl -fsS http://127.0.0.1:3001/api/health"

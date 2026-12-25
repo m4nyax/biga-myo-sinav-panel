@@ -12,10 +12,15 @@ import {
 import type { DepartmentDTO, EducationType, ProgramDTO } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
 import { ExcelImportModal, type ImportEntity } from '../components/ExcelImportModal';
+import { useAuthStore } from '../store/authStore';
+import { confirmDialog, toast } from '../store/uiStore';
 
 const COLOR_SWATCHES = ['#2563EB', '#059669', '#D97706', '#7C3AED', '#DC2626', '#0891B2', '#4F46E5'];
 
 export function DepartmentsPage() {
+  const user = useAuthStore((s) => s.user);
+  const canEdit = user?.role === 'admin' || user?.role === 'department_head';
+  const isAdmin = user?.role === 'admin';
   const [departments, setDepartments] = useState<DepartmentDTO[]>([]);
   const [programs, setPrograms] = useState<ProgramDTO[]>([]);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
@@ -81,9 +86,20 @@ export function DepartmentsPage() {
   };
 
   const deleteDepartment = async (d: DepartmentDTO) => {
-    if (!confirm(`"${d.name}" bölümü çöp kutusuna taşınsın mı?`)) return;
-    await apiFetch(`/api/academic/departments/${d.id}`, { method: 'DELETE' });
-    await loadData();
+    const ok = await confirmDialog({
+      title: 'Bölümü Sil',
+      message: `"${d.name}" bölümü çöp kutusuna taşınsın mı?`,
+      confirmLabel: 'Çöp Kutusuna Taşı',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/academic/departments/${d.id}`, { method: 'DELETE' });
+      toast.success(`"${d.name}" çöp kutusuna taşındı.`);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Bölüm silinemedi.');
+    }
   };
 
   const saveProgram = async (e: React.FormEvent) => {
@@ -118,9 +134,20 @@ export function DepartmentsPage() {
   };
 
   const deleteProgram = async (p: ProgramDTO) => {
-    if (!confirm(`"${p.name}" programı çöp kutusuna taşınsın mı?`)) return;
-    await apiFetch(`/api/academic/programs/${p.id}`, { method: 'DELETE' });
-    await loadData();
+    const ok = await confirmDialog({
+      title: 'Programı Sil',
+      message: `"${p.name}" programı çöp kutusuna taşınsın mı?`,
+      confirmLabel: 'Çöp Kutusuna Taşı',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/academic/programs/${p.id}`, { method: 'DELETE' });
+      toast.success(`"${p.name}" çöp kutusuna taşındı.`);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Program silinemedi.');
+    }
   };
 
   return (
@@ -132,35 +159,41 @@ export function DepartmentsPage() {
             Bölüm → Program → Sınıf (1–4) → NÖ / İÖ akademik hiyerarşisi.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setImportEntity('departments')}
-            className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Bölüm Aktar
-          </button>
-          <button
-            type="button"
-            onClick={() => setImportEntity('programs')}
-            className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Program Aktar
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setError(null);
-              setDeptModal({ name: '', code: '', color_hex: '#2563EB', sort_order: departments.length + 1 });
-            }}
-            className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
-          >
-            <Plus className="w-4 h-4 text-black" />
-            Yeni Bölüm
-          </button>
-        </div>
+        {canEdit && (
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setImportEntity('departments')}
+                className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Bölüm Aktar
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setImportEntity('programs')}
+              className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Program Aktar
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setDeptModal({ name: '', code: '', color_hex: '#2563EB', sort_order: departments.length + 1 });
+                }}
+                className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
+              >
+                <Plus className="w-4 h-4 text-black" />
+                Yeni Bölüm
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {loading ? (

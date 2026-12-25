@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Calendar, CheckCircle2, Copy, Edit3, Plus, Trash2, X } from 'lucide-react';
-import type { ExamKind, ExamTermDTO, SemesterName } from '@sinav-panel/shared';
+import { formatTrDate, type ExamKind, type ExamTermDTO, type SemesterName } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
+import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
-
-function formatTrDate(iso: string): string {
-  const [y, m, d] = iso.split('-');
-  return d && m && y ? `${d}.${m}.${y}` : iso;
-}
+import { confirmDialog, toast } from '../store/uiStore';
 
 function getDatesInRange(start: string, end: string): string[] {
   if (!start || !end || end < start) return [];
@@ -24,6 +21,8 @@ function getDatesInRange(start: string, end: string): string[] {
 }
 
 export function CalendarPage() {
+  const user = useAuthStore((s) => s.user);
+  const canEdit = user?.role === 'admin' || user?.role === 'department_head';
   const [terms, setTerms] = useState<ExamTermDTO[]>([]);
   const [modal, setModal] = useState<Partial<ExamTermDTO> | null>(null);
   const [cloneSource, setCloneSource] = useState<ExamTermDTO | null>(null);
@@ -82,14 +81,30 @@ export function CalendarPage() {
   };
 
   const activateTerm = async (id: number) => {
-    await apiFetch(`/api/terms/${id}/activate`, { method: 'POST' });
-    await loadData();
+    try {
+      await apiFetch(`/api/terms/${id}/activate`, { method: 'POST' });
+      toast.success('Aktif dönem güncellendi.');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Aktif dönem değiştirilemedi.');
+    }
   };
 
   const deleteTerm = async (t: ExamTermDTO) => {
-    if (!confirm(`"${t.academic_year} ${t.semester} ${t.exam_kind}" dönemi çöp kutusuna taşınsın mı?`)) return;
-    await apiFetch(`/api/terms/${t.id}`, { method: 'DELETE' });
-    await loadData();
+    const ok = await confirmDialog({
+      title: 'Sınav Dönemini Sil',
+      message: `"${t.academic_year} ${t.semester} ${t.exam_kind}" dönemi çöp kutusuna taşınsın mı?`,
+      confirmLabel: 'Çöp Kutusuna Taşı',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/terms/${t.id}`, { method: 'DELETE' });
+      toast.success('Dönem çöp kutusuna taşındı.');
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Dönem silinemedi.');
+    }
   };
 
   const handleClone = async (e: React.FormEvent) => {
@@ -136,27 +151,29 @@ export function CalendarPage() {
             Tarih aralığı, tatil günleri, günlük seans saatleri, mola süresi ve Vize → Final/Bütünleme klonlama.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setError(null);
-            setModal({
-              academic_year: '2025-2026',
-              semester: 'Güz',
-              exam_kind: 'Vize',
-              start_date: '2025-11-10',
-              end_date: '2025-11-14',
-              excluded_dates: [],
-              session_times: ['09:00', '10:30', '13:30', '15:00'],
-              break_minutes: 15,
-              is_active: terms.length === 0,
-            });
-          }}
-          className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
-        >
-          <Plus className="w-4 h-4 text-black" />
-          Yeni Sınav Dönemi
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              setModal({
+                academic_year: '2025-2026',
+                semester: 'Güz',
+                exam_kind: 'Vize',
+                start_date: '2025-11-10',
+                end_date: '2025-11-14',
+                excluded_dates: [],
+                session_times: ['09:00', '10:30', '13:30', '15:00'],
+                break_minutes: 15,
+                is_active: terms.length === 0,
+              });
+            }}
+            className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
+          >
+            <Plus className="w-4 h-4 text-black" />
+            Yeni Sınav Dönemi
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

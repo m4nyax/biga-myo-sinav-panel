@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ExcelJS from 'exceljs';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,6 +11,7 @@ import {
 import {
   DOC_THEME_LABELS,
   EXAM_TYPE_LABELS,
+  formatTrDate,
   getActiveExamDates,
   type CourseDTO,
   type DepartmentDTO,
@@ -60,11 +60,6 @@ const A4_LANDSCAPE_W_PX = 1070; // 283mm printable width
 const A4_LANDSCAPE_H_PX = 740;  // 196mm printable height
 const A4_PORTRAIT_W_PX = 718;   // 190mm printable width
 const A4_PORTRAIT_H_PX = 1047;  // 277mm printable height
-
-function formatTrDate(iso: string): string {
-  const [y, m, d] = iso.split('-');
-  return d && m && y ? `${d}.${m}.${y}` : iso;
-}
 
 function formatTrDayHeader(iso: string): string {
   const d = new Date(`${iso}T12:00:00Z`);
@@ -152,6 +147,7 @@ function ScaledPaperSheet({
 export function PrintStudioPage() {
   const settings = useSettingsStore((s) => s.settings);
   const activeTermId = useSettingsStore((s) => s.activeTermId);
+  const termsLoaded = useSettingsStore((s) => s.termsLoaded);
 
   const [drafts, setDrafts] = useState<DraftMeta[]>([]);
   const [selectedDraftId, setSelectedDraftId] = useState<number | null>(null);
@@ -194,6 +190,7 @@ export function PrintStudioPage() {
   }, [settings]);
 
   const loadDrafts = useCallback(async () => {
+    if (!termsLoaded) return;
     const q = activeTermId ? `?termId=${activeTermId}` : '';
     const res = await apiFetch<{ drafts: DraftMeta[] }>(`/api/scheduler/drafts${q}`);
     setDrafts(res.drafts);
@@ -203,7 +200,7 @@ export function PrintStudioPage() {
       setSelectedDraftId(null);
       setGrid(null);
     }
-  }, [activeTermId]);
+  }, [activeTermId, termsLoaded]);
 
   useEffect(() => {
     loadDrafts();
@@ -315,6 +312,7 @@ export function PrintStudioPage() {
 
   const exportFormattedExcel = async () => {
     if (!grid) return;
+    const ExcelJS = (await import('exceljs')).default;
     const wb = new ExcelJS.Workbook();
     wb.creator = settings?.institution_name || 'Biga Meslek Yüksekokulu';
     const ws = wb.addWorksheet('Sınav Programı', {

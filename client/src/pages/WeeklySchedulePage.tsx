@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import type { CourseDTO, InstructorDTO, ProgramDTO, RoomDTO } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
+import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
+import { toast } from '../store/uiStore';
 
 interface WeeklyItem {
   id: number;
@@ -16,22 +18,28 @@ interface WeeklyItem {
   end_time: string;
 }
 
-const DAYS = [
+const ALL_DAYS = [
   { num: 1, label: 'Pazartesi' },
   { num: 2, label: 'Salı' },
   { num: 3, label: 'Çarşamba' },
   { num: 4, label: 'Perşembe' },
   { num: 5, label: 'Cuma' },
+  { num: 6, label: 'Cumartesi' },
+  { num: 7, label: 'Pazar' },
 ];
 
 export function WeeklySchedulePage() {
+  const user = useAuthStore((s) => s.user);
+  const canEdit = user?.role === 'admin' || user?.role === 'department_head';
   const activeTermId = useSettingsStore((s) => s.activeTermId);
+  const termsLoaded = useSettingsStore((s) => s.termsLoaded);
   const [items, setItems] = useState<WeeklyItem[]>([]);
   const [programs, setPrograms] = useState<ProgramDTO[]>([]);
   const [courses, setCourses] = useState<CourseDTO[]>([]);
   const [instructors, setInstructors] = useState<InstructorDTO[]>([]);
   const [rooms, setRooms] = useState<RoomDTO[]>([]);
   const [filterProgramId, setFilterProgramId] = useState('');
+  const [showWeekend, setShowWeekend] = useState(false);
 
   const [form, setForm] = useState({
     program_id: '',
@@ -44,50 +52,70 @@ export function WeeklySchedulePage() {
   });
 
   const loadData = useCallback(async () => {
-    const q = activeTermId ? `?termId=${activeTermId}` : '';
-    const [wRes, pRes, cRes, iRes, rRes] = await Promise.all([
-      apiFetch<{ items: WeeklyItem[] }>(`/api/weekly${q}`),
-      apiFetch<{ programs: ProgramDTO[] }>('/api/academic/programs'),
-      apiFetch<{ courses: CourseDTO[] }>('/api/academic/courses'),
-      apiFetch<{ instructors: InstructorDTO[] }>('/api/academic/instructors'),
-      apiFetch<{ rooms: RoomDTO[] }>('/api/academic/rooms'),
-    ]);
-    setItems(wRes.items);
-    setPrograms(pRes.programs);
-    setCourses(cRes.courses);
-    setInstructors(iRes.instructors);
-    setRooms(rRes.rooms);
+    try {
+      const q = activeTermId ? `?termId=${activeTermId}` : '';
+      const [wRes, pRes, cRes, iRes, rRes] = await Promise.all([
+        apiFetch<{ items: WeeklyItem[] }>(`/api/weekly${q}`),
+        apiFetch<{ programs: ProgramDTO[] }>('/api/academic/programs'),
+        apiFetch<{ courses: CourseDTO[] }>('/api/academic/courses'),
+        apiFetch<{ instructors: InstructorDTO[] }>('/api/academic/instructors'),
+        apiFetch<{ rooms: RoomDTO[] }>('/api/academic/rooms'),
+      ]);
+      setItems(wRes.items);
+      setPrograms(pRes.programs);
+      setCourses(cRes.courses);
+      setInstructors(iRes.instructors);
+      setRooms(rRes.rooms);
+      if (wRes.items.some((x) => x.day_of_week >= 6)) {
+        setShowWeekend(true);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Haftalık program yüklenemedi.');
+    }
   }, [activeTermId]);
 
   useEffect(() => {
+    if (!termsLoaded) return;
     loadData();
-  }, [loadData]);
+  }, [loadData, termsLoaded]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTermId || !form.program_id || !form.course_id) return;
-    await apiFetch('/api/weekly', {
-      method: 'POST',
-      body: JSON.stringify({
-        term_id: activeTermId,
-        program_id: Number(form.program_id),
-        course_id: Number(form.course_id),
-        instructor_id: form.instructor_id ? Number(form.instructor_id) : null,
-        room_id: form.room_id ? Number(form.room_id) : null,
-        day_of_week: form.day_of_week,
-        start_time: form.start_time,
-        end_time: form.end_time,
-      }),
-    });
-    await loadData();
+    if (!canEdit || !activeTermId || !form.program_id || !form.course_id) return;
+    try {
+      await apiFetch('/api/weekly', {
+        method: 'POST',
+        body: JSON.stringify({
+          term_id: activeTermId,
+          program_id: Number(form.program_id),
+          course_id: Number(form.course_id),
+          instructor_id: form.instructor_id ? Number(form.instructor_id) : null,
+          room_id: form.room_id ? Number(form.room_id) : null,
+          day_of_week: form.day_of_week,
+          start_time: form.start_time,
+          end_time: form.end_time,
+        }),
+      });
+      await loadData();
+      toast.success('Ders haftalık programa eklendi.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Ders eklenemedi.');
+    }
   };
 
   const handleDelete = async (id: number) => {
-    await apiFetch(`/api/weekly/${id}`, { method: 'DELETE' });
-    await loadData();
+    if (!canEdit) return;
+    try {
+      await apiFetch(`/api/weekly/${id}`, { method: 'DELETE' });
+      await loadData();
+      toast.success('Ders programdan kaldırıldı.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Ders silinemedi.');
+    }
   };
 
   const visible = items.filter((it) => (!filterProgramId ? true : it.program_id === Number(filterProgramId)));
+  const visibleDays = showWeekend ? ALL_DAYS : ALL_DAYS.slice(0, 5);
 
   return (
     <div className="space-y-5">
@@ -98,21 +126,33 @@ export function WeeklySchedulePage() {
             Dönemlik haftalık ders saatleri, salon ve öğretim elemanı yerleşimi.
           </p>
         </div>
-        <select
-          value={filterProgramId}
-          onChange={(e) => setFilterProgramId(e.target.value)}
-          className="input-field h-9 px-3 text-[13px]"
-        >
-          <option value="">Tüm Programlar</option>
-          {programs.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.code} — {p.name}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] px-2.5 h-9 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={showWeekend}
+              onChange={(e) => setShowWeekend(e.target.checked)}
+              className="accent-[#CCFF00]"
+            />
+            Hafta Sonu (Cmt/Paz)
+          </label>
+          <select
+            value={filterProgramId}
+            onChange={(e) => setFilterProgramId(e.target.value)}
+            className="input-field h-9 px-3 text-[13px]"
+          >
+            <option value="">Tüm Programlar</option>
+            {programs.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.code} — {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* Add Form */}
+      {canEdit && (
       <form onSubmit={handleAdd} className="surface-card p-4 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 items-end">
         <div>
           <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Program *</label>
@@ -183,7 +223,7 @@ export function WeeklySchedulePage() {
             onChange={(e) => setForm({ ...form, day_of_week: Number(e.target.value) })}
             className="input-field w-full h-9 px-2 text-[12px]"
           >
-            {DAYS.map((d) => (
+            {ALL_DAYS.map((d) => (
               <option key={d.num} value={d.num}>
                 {d.label}
               </option>
@@ -209,10 +249,11 @@ export function WeeklySchedulePage() {
           Ekle
         </button>
       </form>
+      )}
 
-      {/* Mon-Fri Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
-        {DAYS.map((day) => {
+      {/* Days Grid */}
+      <div className={`grid grid-cols-1 ${showWeekend ? 'md:grid-cols-7' : 'md:grid-cols-5'} gap-3`}>
+        {visibleDays.map((day) => {
           const dayItems = visible.filter((it) => it.day_of_week === day.num);
           return (
             <div key={day.num} className="surface-card p-3 space-y-2">
@@ -235,13 +276,15 @@ export function WeeklySchedulePage() {
                         <span className="font-mono font-bold tabular-nums">
                           {it.start_time}–{it.end_time}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(it.id)}
-                          className="text-[var(--text-secondary)] hover:text-[var(--semantic-danger)] cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(it.id)}
+                            className="text-[var(--text-secondary)] hover:text-[var(--semantic-danger)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
                       <div className="font-semibold text-[12px]">{c ? `${c.code} ${c.name}` : '—'}</div>
                       <div className="text-[var(--text-secondary)]">

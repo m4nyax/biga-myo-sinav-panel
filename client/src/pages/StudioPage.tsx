@@ -30,6 +30,7 @@ import {
   EXAM_TYPE_LABELS,
   evaluatePlacement,
   getActiveExamDates,
+  suggestSlotsForCourse,
   type CommonCourseGroupDTO,
   type CourseDTO,
   type DepartmentDTO,
@@ -44,7 +45,9 @@ import {
   type SlotSuggestion,
 } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
+import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
+import { confirmDialog, toast as globalToast } from '../store/uiStore';
 
 interface DraftMeta {
   id: number;
@@ -252,7 +255,11 @@ function DroppableCell({
 }
 
 export function StudioPage() {
+  const user = useAuthStore((s) => s.user);
+  const canEdit = user?.role === 'admin' || user?.role === 'department_head';
   const activeTermId = useSettingsStore((s) => s.activeTermId);
+  const termsLoaded = useSettingsStore((s) => s.termsLoaded);
+  const [preserveInvigilators, setPreserveInvigilators] = useState(true);
 
   const [drafts, setDrafts] = useState<DraftMeta[]>([]);
   const [selectedDraftId, setSelectedDraftId] = useState<number | null>(null);
@@ -292,18 +299,15 @@ export function StudioPage() {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   const showToast = (msg: string) => {
-    setErrorToast(null);
-    setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+    globalToast.success(msg);
   };
 
   const showError = (err: unknown, fallback: string) => {
-    setToast(null);
-    setErrorToast(err instanceof Error ? err.message : fallback);
-    setTimeout(() => setErrorToast(null), 5000);
+    globalToast.error(err instanceof Error ? err.message : fallback);
   };
 
   const loadDrafts = useCallback(async () => {
+    if (!termsLoaded) return;
     const q = activeTermId ? `?termId=${activeTermId}` : '';
     const res = await apiFetch<{ drafts: DraftMeta[] }>(`/api/scheduler/drafts${q}`);
     setDrafts(res.drafts);
@@ -314,7 +318,7 @@ export function StudioPage() {
       setGrid(null);
       setLoading(false);
     }
-  }, [activeTermId]);
+  }, [activeTermId, termsLoaded]);
 
   const loadGrid = useCallback(async (draftId: number) => {
     setLoading(true);
@@ -475,15 +479,17 @@ export function StudioPage() {
   };
 
   const handleAutoDistribute = async () => {
-    if (!selectedDraftId || !grid) return;
+    if (!selectedDraftId || !grid || !canEdit) return;
     const unpinnedCount = grid.exams.filter((e) => !e.is_pinned).length;
-    if (
-      unpinnedCount > 0 &&
-      !confirm(
-        `Kilitli olmayan ${unpinnedCount} sınav yeniden yerleştirilecek ve mevcut salon/gözetmen atamaları sıfırlanacak. Devam edilsin mi?`
-      )
-    ) {
-      return;
+    if (unpinnedCount > 0) {
+      const ok = await confirmDialog({
+        title: 'Otomatik Dağıtım',
+        message: `Kilitli olmayan ${unpinnedCount} sınav yeniden yerleştirilecek${
+          preserveInvigilators ? ' (mevcut gözetmenler korunacak)' : ' ve mevcut gözetmen atamaları sıfırlanacak'
+        }. Devam edilsin mi?`,
+        confirmLabel: 'Otomatik Dağıt',
+      });
+      if (!ok) return;
     }
     setBusy(true);
     try {
@@ -492,7 +498,10 @@ export function StudioPage() {
         unplaced: Array<{ course_code: string; reason: string }>;
         exams: HydratedExam[];
         report: ScheduleValidationReport;
-      }>(`/api/scheduler/drafts/${selectedDraftId}/auto-distribute`, { method: 'POST' });
+      }>(`/api/scheduler/drafts/${selectedDraftId}/auto-distribute`, {
+        method: 'POST',
+        body: JSON.stringify({ preserve_invigilators: preserveInvigilators }),
+      });
       setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
       setSelectedExamId(null);
       fetchLiveStatus();
@@ -509,8 +518,14 @@ export function StudioPage() {
   };
 
   const handlePublish = async () => {
-    if (!selectedDraftId) return;
-    if (!confirm('Bu taslak yayınlansın mı? Sonraki değişiklikler DEĞİŞTİ etiketiyle takip edilir.')) return;
+    if (!selectedDraftId || !canEdit) return;
+    const ok = await confirmDialog({
+      title: 'Taslağı Yayınla',
+      message:
+        'Bu taslak öğrenci QR portalında yayınlansın mı? Sonraki değişiklikler DEĞİŞTİ etiketiyle takip edilir.',
+      confirmLabel: 'Yayınla',
+    });
+    if (!ok) return;
     try {
       await apiFetch(`/api/scheduler/drafts/${selectedDraftId}/publish`, { method: 'POST' });
       await loadDrafts();
@@ -520,6 +535,20 @@ export function StudioPage() {
     } catch (err) {
       showError(err, 'Taslak yayınlanamadı.');
     }
+  };
+
+  const handleQuickResolveIssue = async (examId: number) => {
+    if (!grid || !schedulerCtx || !canEdit) return;
+    const ex = grid.exams.find((e) => e.id === examId);
+    if (!ex) return;
+    const suggestionsList = suggestSlotsForCourse(schedulerCtx, ex.course_id, 5, ex.id);
+    const best = suggestionsList.find((s) => s.status === 'green') || suggestionsList.find((s) => s.status === 'amber');
+    if (!best) {
+      globalToast.error('Bu sınav için çakışmasız boş zaman dilimi bulunamadı.');
+      return;
+    }
+    await performMove(ex.course_id, best.exam_date, best.start_time, true);
+    showToast(`Sınav en uygun boş dilime taşındı: ${best.exam_date} ${best.start_time}`);
   };
 
   const handleCreateDraft = async (e: React.FormEvent) => {
@@ -766,24 +795,37 @@ export function StudioPage() {
             {grid.report.criticalCount} Kritik • {grid.report.warningCount} Uyarı • Puan: {grid.report.qualityScore}
           </span>
 
-          <button
-            type="button"
-            onClick={handlePublish}
-            className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
-          >
-            <Send className="w-3.5 h-3.5" />
-            {grid.draft.status === 'published' ? 'Revizyonu Yayınla' : 'Yayınla'}
-          </button>
+          {canEdit && (
+            <>
+              <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] cursor-pointer select-none px-2">
+                <input
+                  type="checkbox"
+                  checked={preserveInvigilators}
+                  onChange={(e) => setPreserveInvigilators(e.target.checked)}
+                />
+                Gözetmenleri Koru
+              </label>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleAutoDistribute}
-            className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
-          >
-            <Sparkles className="w-4 h-4 text-black" />
-            {busy ? 'Dağıtılıyor...' : 'Otomatik Dağıt'}
-          </button>
+              <button
+                type="button"
+                onClick={handlePublish}
+                className="h-9 px-3 rounded-lg border border-[var(--border-hairline)] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {grid.draft.status === 'published' ? 'Revizyonu Yayınla' : 'Yayınla'}
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleAutoDistribute}
+                className="btn-lime h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 text-black" />
+                {busy ? 'Dağıtılıyor...' : 'Otomatik Dağıt'}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -1024,17 +1066,26 @@ export function StudioPage() {
             {grid.report.issues.length > 0 && (
               <div className="surface-card p-3.5 mt-4 space-y-1.5">
                 <div className="text-[12px] font-bold">Doğrulama Raporu ({grid.report.issues.length})</div>
-                <div className="space-y-1 max-h-36 overflow-y-auto text-[12px]">
+                <div className="space-y-1 max-h-40 overflow-y-auto text-[12px]">
                   {grid.report.issues.map((iss, idx) => (
                     <div
                       key={idx}
-                      className={`px-2.5 py-1.5 rounded ${
+                      className={`px-2.5 py-1.5 rounded flex items-center justify-between gap-2 ${
                         iss.severity === 'critical'
                           ? 'bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)]'
                           : 'bg-[var(--semantic-warning-bg)] text-[var(--semantic-warning)]'
                       }`}
                     >
-                      {iss.message}
+                      <span>{iss.message}</span>
+                      {canEdit && iss.examIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleQuickResolveIssue(iss.examIds[0])}
+                          className="px-2 py-0.5 rounded-md bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-hairline)] text-[11px] font-semibold hover:bg-[var(--bg-subtle)] shrink-0 cursor-pointer"
+                        >
+                          Otomatik Çöz
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>

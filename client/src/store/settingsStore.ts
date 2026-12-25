@@ -2,9 +2,32 @@ import { create } from 'zustand';
 import type { AuditLogDTO, DashboardSummaryDTO, ExamTermDTO, InstitutionSettingsDTO } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
 
+const TERM_STORAGE_KEY = 'bmyo_active_term_id';
+
+function readSavedTermId(): number | null {
+  try {
+    const raw = sessionStorage.getItem(TERM_STORAGE_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveTermId(id: number | null): void {
+  try {
+    if (id) sessionStorage.setItem(TERM_STORAGE_KEY, String(id));
+    else sessionStorage.removeItem(TERM_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 interface SettingsState {
   settings: InstitutionSettingsDTO | null;
   terms: ExamTermDTO[];
+  termsLoaded: boolean;
   activeTermId: number | null;
   sidebarCollapsed: boolean;
   conflictsCount: number;
@@ -24,7 +47,8 @@ interface SettingsState {
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: null,
   terms: [],
-  activeTermId: null,
+  termsLoaded: false,
+  activeTermId: readSavedTermId(),
   sidebarCollapsed: false,
   conflictsCount: 0,
   warningsCount: 0,
@@ -81,9 +105,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       const active = stillValid
         ? terms.find((t) => t.id === currentId)!
         : terms.find((t) => t.is_active) ?? terms[0] ?? null;
-      set({ terms, activeTermId: active ? active.id : null });
+      const resolvedId = active ? active.id : null;
+      saveTermId(resolvedId);
+      set({ terms, termsLoaded: true, activeTermId: resolvedId });
     } catch {
-      // ignore
+      set({ termsLoaded: true });
     }
   },
 
@@ -121,16 +147,20 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setActiveTermId: (termId) => {
+    saveTermId(termId);
     set({ activeTermId: termId });
     get().fetchLiveStatus(termId);
   },
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
-  reset: () =>
+  reset: () => {
+    saveTermId(null);
     set({
       terms: [],
+      termsLoaded: false,
       activeTermId: null,
       conflictsCount: 0,
       warningsCount: 0,
       recentLogs: [],
-    }),
+    });
+  },
 }));

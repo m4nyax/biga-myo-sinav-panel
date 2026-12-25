@@ -286,6 +286,20 @@ export function runMigrations(db: Database.Database): void {
     db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1');
   }
 
+  // Safe partial unique indexes for active records (skipped gracefully if legacy duplicates exist)
+  const uniqueIndexes = [
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_departments_code_active ON departments(code) WHERE deleted_at IS NULL',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_programs_code_active ON programs(code) WHERE deleted_at IS NULL',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_code_active ON rooms(code) WHERE deleted_at IS NULL',
+  ];
+  for (const sql of uniqueIndexes) {
+    try {
+      db.exec(sql);
+    } catch {
+      // keep running on legacy DBs that may already contain duplicate codes
+    }
+  }
+
   // Ensure singleton institution_settings row exists
   const existing = db.prepare('SELECT id FROM institution_settings WHERE id = 1').get();
   if (!existing) {
