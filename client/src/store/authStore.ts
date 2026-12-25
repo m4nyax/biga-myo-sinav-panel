@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { UserDTO } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
 import { useThemeStore } from './themeStore';
+import { useSettingsStore } from './settingsStore';
 
 interface AuthState {
   user: UserDTO | null;
@@ -60,6 +61,7 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   logout: async () => {
     await apiFetch('/api/auth/logout', { method: 'POST' });
+    useSettingsStore.getState().reset();
     set({ user: null });
   },
 }));

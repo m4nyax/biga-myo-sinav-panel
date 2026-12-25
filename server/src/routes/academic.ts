@@ -44,7 +44,7 @@ function assertDepartmentScope(
   if (!user) return false;
   if (user.role === 'admin') return true;
   if (user.role === 'department_head') {
-    if (user.department_id && targetDepartmentId && user.department_id !== targetDepartmentId) {
+    if (!user.department_id || !targetDepartmentId || user.department_id !== targetDepartmentId) {
       reply.code(403).send({ error: 'Bölüm başkanı yalnızca kendi bölümündeki kayıtları düzenleyebilir.' });
       return false;
     }
@@ -109,12 +109,16 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
       }
       const d = parsed.data;
       const db = getDb();
-      db.prepare(
-        'UPDATE departments SET name = ?, code = ?, color_hex = ?, head_instructor_id = ?, sort_order = ? WHERE id = ? AND deleted_at IS NULL'
-      ).run(d.name, d.code, d.color_hex, d.head_instructor_id ?? null, d.sort_order, id);
+      const res = db
+        .prepare(
+          'UPDATE departments SET name = ?, code = ?, color_hex = ?, head_instructor_id = ?, sort_order = ? WHERE id = ? AND deleted_at IS NULL'
+        )
+        .run(d.name, d.code, d.color_hex, d.head_instructor_id ?? null, d.sort_order, id);
+      if (res.changes === 0) return reply.code(404).send({ error: 'Bölüm bulunamadı.' });
 
-      const updated = db.prepare('SELECT * FROM departments WHERE id = ?').get(id) as DepartmentDTO | undefined;
-      if (!updated) return reply.code(404).send({ error: 'Bölüm bulunamadı.' });
+      const updated = db
+        .prepare('SELECT * FROM departments WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as DepartmentDTO;
 
       writeAuditLog(db, {
         userId: request.currentUser!.id,
@@ -206,16 +210,20 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(400).send({ error: parsed.error.issues[0]?.message || 'Geçersiz program bilgisi.' });
       }
       const p = parsed.data;
+      const db = getDb();
+      const existing = db
+        .prepare('SELECT department_id FROM programs WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as { department_id: number } | undefined;
+      if (!existing) return reply.code(404).send({ error: 'Program bulunamadı.' });
+      if (!assertDepartmentScope(request, reply, existing.department_id)) return;
       if (!assertDepartmentScope(request, reply, p.department_id)) return;
 
-      const db = getDb();
       db.prepare(
         `UPDATE programs SET department_id = ?, name = ?, code = ?, grade_level = ?, education_type = ?, student_count = ?
          WHERE id = ? AND deleted_at IS NULL`
       ).run(p.department_id, p.name, p.code, p.grade_level, p.education_type, p.student_count, id);
 
-      const updated = db.prepare('SELECT * FROM programs WHERE id = ?').get(id) as ProgramDTO | undefined;
-      if (!updated) return reply.code(404).send({ error: 'Program bulunamadı.' });
+      const updated = db.prepare('SELECT * FROM programs WHERE id = ? AND deleted_at IS NULL').get(id) as ProgramDTO;
       return { program: updated };
     }
   );
@@ -265,12 +273,29 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
     };
   }
 
-  app.get('/api/academic/instructors', { preHandler: [requireAuth] }, async () => {
+  app.get('/api/academic/instructors', { preHandler: [requireAuth] }, async (request) => {
     const db = getDb();
+    const user = request.currentUser!;
+    const canSeePrivate = user.role === 'admin' || user.role === 'department_head';
     const rows = db
       .prepare('SELECT * FROM instructors WHERE deleted_at IS NULL ORDER BY full_name ASC')
       .all() as Record<string, unknown>[];
-    return { instructors: rows.map(mapInstructor) };
+    return {
+      instructors: rows.map((r) => {
+        const dto = mapInstructor(r);
+        if (canSeePrivate) return dto;
+        const isSelf =
+          (dto.email && dto.email.toLocaleLowerCase('tr-TR') === user.email_or_username.toLocaleLowerCase('tr-TR')) ||
+          dto.full_name.toLocaleLowerCase('tr-TR') === user.full_name.toLocaleLowerCase('tr-TR');
+        if (isSelf) return dto;
+        return {
+          ...dto,
+          availability_token: '',
+          phone: null,
+          notes: null,
+        };
+      }),
+    };
   });
 
   app.post(
@@ -328,9 +353,14 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(400).send({ error: parsed.error.issues[0]?.message || 'Geçersiz öğretim elemanı bilgisi.' });
       }
       const d = parsed.data;
+      const db = getDb();
+      const existing = db
+        .prepare('SELECT department_id FROM instructors WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as { department_id: number | null } | undefined;
+      if (!existing) return reply.code(404).send({ error: 'Öğretim elemanı bulunamadı.' });
+      if (!assertDepartmentScope(request, reply, existing.department_id)) return;
       if (!assertDepartmentScope(request, reply, d.department_id)) return;
 
-      const db = getDb();
       db.prepare(
         `UPDATE instructors
          SET title = ?, full_name = ?, department_id = ?, email = ?, phone = ?, can_invigilate = ?, exempt_reason = ?, max_daily_tasks = ?, notes = ?
@@ -348,10 +378,9 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
         id
       );
 
-      const updated = db.prepare('SELECT * FROM instructors WHERE id = ?').get(id) as
-        | Record<string, unknown>
-        | undefined;
-      if (!updated) return reply.code(404).send({ error: 'Öğretim elemanı bulunamadı.' });
+      const updated = db
+        .prepare('SELECT * FROM instructors WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as Record<string, unknown>;
       return { instructor: mapInstructor(updated) };
     }
   );
@@ -389,11 +418,17 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
       .get(id) as { id: number; title: string; full_name: string } | undefined;
     if (!inst) return reply.code(404).send({ error: 'Öğretim elemanı bulunamadı.' });
 
-    const draft = db
-      .prepare(
-        "SELECT id FROM schedule_drafts WHERE deleted_at IS NULL ORDER BY CASE WHEN status='published' THEN 0 ELSE 1 END, id DESC LIMIT 1"
-      )
+    const activeTerm = db
+      .prepare('SELECT id FROM exam_terms WHERE deleted_at IS NULL ORDER BY is_active DESC, id DESC LIMIT 1')
       .get() as { id: number } | undefined;
+
+    const draft = activeTerm
+      ? (db
+          .prepare(
+            "SELECT id FROM schedule_drafts WHERE term_id = ? AND deleted_at IS NULL ORDER BY CASE WHEN status='published' THEN 0 ELSE 1 END, id DESC LIMIT 1"
+          )
+          .get(activeTerm.id) as { id: number } | undefined)
+      : undefined;
 
     const events: Array<{ date: string; time: string; dur: number; summary: string; location: string }> = [];
     if (draft) {
@@ -429,23 +464,29 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const pad = (n: number) => String(n).padStart(2, '0');
+    const escIcs = (s: string) =>
+      s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
     const lines = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
       'PRODID:-//Biga MYO//Sinav Planlama Paneli//TR',
       'CALSCALE:GREGORIAN',
+      'X-WR-TIMEZONE:Europe/Istanbul',
     ];
     events.forEach((ev, idx) => {
-      const [y, m, d] = ev.date.split('-');
+      const [y, m, d] = ev.date.split('-').map(Number);
       const [hh, mm] = ev.time.split(':').map(Number);
-      const endTotal = hh * 60 + mm + ev.dur;
+      const startDt = new Date(Date.UTC(y, m - 1, d, hh, mm));
+      const endDt = new Date(startDt.getTime() + ev.dur * 60_000);
+      const fmtDt = (dt: Date) =>
+        `${dt.getUTCFullYear()}${pad(dt.getUTCMonth() + 1)}${pad(dt.getUTCDate())}T${pad(dt.getUTCHours())}${pad(dt.getUTCMinutes())}00`;
       lines.push(
         'BEGIN:VEVENT',
         `UID:bmyo-inst-${id}-${idx}@biga-sinav.duckdns.org`,
-        `DTSTART:${y}${m}${d}T${pad(hh)}${pad(mm)}00`,
-        `DTEND:${y}${m}${d}T${pad(Math.floor(endTotal / 60))}${pad(endTotal % 60)}00`,
-        `SUMMARY:${ev.summary}`,
-        `LOCATION:${ev.location}`,
+        `DTSTART;TZID=Europe/Istanbul:${fmtDt(startDt)}`,
+        `DTEND;TZID=Europe/Istanbul:${fmtDt(endDt)}`,
+        `SUMMARY:${escIcs(ev.summary)}`,
+        `LOCATION:${escIcs(ev.location)}`,
         'END:VEVENT'
       );
     });
@@ -480,6 +521,29 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(400).send({ error: 'Geçersiz müsaitlik verisi.' });
       }
       const db = getDb();
+      const targetInst = db
+        .prepare('SELECT id, department_id, email, full_name, availability_locked FROM instructors WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as
+        | { id: number; department_id: number | null; email: string | null; full_name: string; availability_locked: number }
+        | undefined;
+      if (!targetInst) return reply.code(404).send({ error: 'Öğretim elemanı bulunamadı.' });
+
+      const user = request.currentUser!;
+      if (user.role === 'department_head') {
+        if (!assertDepartmentScope(request, reply, targetInst.department_id)) return;
+      } else if (user.role === 'instructor') {
+        const isSelf =
+          (targetInst.email &&
+            targetInst.email.toLocaleLowerCase('tr-TR') === user.email_or_username.toLocaleLowerCase('tr-TR')) ||
+          targetInst.full_name.toLocaleLowerCase('tr-TR') === user.full_name.toLocaleLowerCase('tr-TR');
+        if (!isSelf) {
+          return reply.code(403).send({ error: 'Yalnızca kendi müsaitlik bilgilerinizi düzenleyebilirsiniz.' });
+        }
+        if (targetInst.availability_locked) {
+          return reply.code(403).send({ error: 'Müsaitlik girişi yönetici tarafından kilitlenmiştir.' });
+        }
+      }
+
       const termId = parsed.data.term_id ?? null;
 
       const tx = db.transaction(() => {
@@ -510,12 +574,15 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
       const db = getDb();
+      const existing = db
+        .prepare('SELECT department_id FROM instructors WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as { department_id: number | null } | undefined;
+      if (!existing) return reply.code(404).send({ error: 'Öğretim elemanı bulunamadı.' });
+      if (!assertDepartmentScope(request, reply, existing.department_id)) return;
+
       const newToken = randomToken();
       db.prepare('UPDATE instructors SET availability_token = ? WHERE id = ?').run(newToken, id);
-      const updated = db.prepare('SELECT * FROM instructors WHERE id = ?').get(id) as
-        | Record<string, unknown>
-        | undefined;
-      if (!updated) return reply.code(404).send({ error: 'Öğretim elemanı bulunamadı.' });
+      const updated = db.prepare('SELECT * FROM instructors WHERE id = ?').get(id) as Record<string, unknown>;
       return { instructor: mapInstructor(updated) };
     }
   );
@@ -527,11 +594,14 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
       const id = Number((request.params as { id: string }).id);
       const locked = Boolean((request.body as { locked?: boolean })?.locked);
       const db = getDb();
+      const existing = db
+        .prepare('SELECT department_id FROM instructors WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as { department_id: number | null } | undefined;
+      if (!existing) return reply.code(404).send({ error: 'Öğretim elemanı bulunamadı.' });
+      if (!assertDepartmentScope(request, reply, existing.department_id)) return;
+
       db.prepare('UPDATE instructors SET availability_locked = ? WHERE id = ?').run(locked ? 1 : 0, id);
-      const updated = db.prepare('SELECT * FROM instructors WHERE id = ?').get(id) as
-        | Record<string, unknown>
-        | undefined;
-      if (!updated) return reply.code(404).send({ error: 'Öğretim elemanı bulunamadı.' });
+      const updated = db.prepare('SELECT * FROM instructors WHERE id = ?').get(id) as Record<string, unknown>;
       return { instructor: mapInstructor(updated) };
     }
   );
@@ -570,10 +640,22 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
   app.delete(
     '/api/academic/common-groups/:id',
     { preHandler: [requireAuth, requireRole(['admin', 'department_head'])] },
-    async (request) => {
+    async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
       const db = getDb();
+      const existing = db
+        .prepare('SELECT name FROM common_course_groups WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as { name: string } | undefined;
+      if (!existing) return reply.code(404).send({ error: 'Ortak ders grubu bulunamadı.' });
       db.prepare("UPDATE common_course_groups SET deleted_at = datetime('now') WHERE id = ?").run(id);
+      writeAuditLog(db, {
+        userId: request.currentUser!.id,
+        userName: request.currentUser!.full_name,
+        action: 'SOFT_DELETE',
+        entityType: 'common_course_groups',
+        entityId: id,
+        summary: `Ortak ders grubu çöp kutusuna taşındı: ${existing.name}`,
+      });
       return { ok: true };
     }
   );
@@ -669,7 +751,17 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
       }
       const c = parsed.data;
       const db = getDb();
-      const prog = db.prepare('SELECT department_id FROM programs WHERE id = ?').get(c.program_id) as
+      const existingCourse = db
+        .prepare(
+          `SELECT c.id, p.department_id
+           FROM courses c JOIN programs p ON p.id = c.program_id
+           WHERE c.id = ? AND c.deleted_at IS NULL`
+        )
+        .get(id) as { id: number; department_id: number } | undefined;
+      if (!existingCourse) return reply.code(404).send({ error: 'Ders bulunamadı.' });
+      if (!assertDepartmentScope(request, reply, existingCourse.department_id)) return;
+
+      const prog = db.prepare('SELECT department_id FROM programs WHERE id = ? AND deleted_at IS NULL').get(c.program_id) as
         | { department_id: number }
         | undefined;
       if (!prog) return reply.code(400).send({ error: 'Seçilen program bulunamadı.' });
@@ -695,10 +787,10 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
         id
       );
 
-      const updated = db.prepare('SELECT * FROM courses WHERE id = ?').get(id) as
-        | Record<string, unknown>
-        | undefined;
-      if (!updated) return reply.code(404).send({ error: 'Ders bulunamadı.' });
+      const updated = db.prepare('SELECT * FROM courses WHERE id = ? AND deleted_at IS NULL').get(id) as Record<
+        string,
+        unknown
+      >;
       return { course: mapCourse(updated) };
     }
   );
@@ -815,29 +907,31 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
       }
       const r = parsed.data;
       const db = getDb();
-      db.prepare(
-        `UPDATE rooms
-         SET building = ?, code = ?, name = ?, room_type = ?, normal_capacity = ?, exam_capacity = ?, features_json = ?, status = ?, rows_count = ?, cols_count = ?, notes = ?
-         WHERE id = ? AND deleted_at IS NULL`
-      ).run(
-        r.building,
-        r.code,
-        r.name,
-        r.room_type,
-        r.normal_capacity,
-        r.exam_capacity,
-        JSON.stringify(r.features),
-        r.status,
-        r.rows_count,
-        r.cols_count,
-        r.notes || null,
-        id
-      );
+      const res = db
+        .prepare(
+          `UPDATE rooms
+           SET building = ?, code = ?, name = ?, room_type = ?, normal_capacity = ?, exam_capacity = ?, features_json = ?, status = ?, rows_count = ?, cols_count = ?, notes = ?
+           WHERE id = ? AND deleted_at IS NULL`
+        )
+        .run(
+          r.building,
+          r.code,
+          r.name,
+          r.room_type,
+          r.normal_capacity,
+          r.exam_capacity,
+          JSON.stringify(r.features),
+          r.status,
+          r.rows_count,
+          r.cols_count,
+          r.notes || null,
+          id
+        );
+      if (res.changes === 0) return reply.code(404).send({ error: 'Derslik bulunamadı.' });
 
-      const updated = db.prepare('SELECT * FROM rooms WHERE id = ?').get(id) as
-        | Record<string, unknown>
-        | undefined;
-      if (!updated) return reply.code(404).send({ error: 'Derslik bulunamadı.' });
+      const updated = db
+        .prepare('SELECT * FROM rooms WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as Record<string, unknown>;
       return { room: mapRoom(updated) };
     }
   );
@@ -893,20 +987,22 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
         .prepare('SELECT id, full_name FROM instructors WHERE deleted_at IS NULL')
         .all() as Array<{ id: number; full_name: string }>;
 
+      const normTr = (v: unknown) => String(v ?? '').trim().toLocaleLowerCase('tr-TR');
+
       const findDeptId = (val: unknown): number | null => {
-        if (!val) return null;
-        const s = String(val).trim().toLowerCase();
+        if (val == null || String(val).trim() === '') return null;
+        const s = normTr(val);
         const found = departments.find(
-          (d) => d.code.toLowerCase() === s || d.name.toLowerCase() === s || String(d.id) === s
+          (d) => normTr(d.code) === s || normTr(d.name) === s || String(d.id) === s
         );
         return found ? found.id : null;
       };
 
       const findProgId = (val: unknown): number | null => {
-        if (!val) return null;
-        const s = String(val).trim().toLowerCase();
+        if (val == null || String(val).trim() === '') return null;
+        const s = normTr(val);
         const found = programs.find(
-          (p) => p.code.toLowerCase() === s || p.name.toLowerCase() === s || String(p.id) === s
+          (p) => normTr(p.code) === s || normTr(p.name) === s || String(p.id) === s
         );
         return found ? found.id : null;
       };
@@ -915,21 +1011,30 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
         if (!val) return [];
         const parts = String(val)
           .split(/[,;/]/)
-          .map((x) => x.trim().toLowerCase())
+          .map((x) => normTr(x))
           .filter(Boolean);
         const ids: number[] = [];
         for (const p of parts) {
-          const found = instructors.find((i) => i.full_name.toLowerCase().includes(p));
-          if (found) ids.push(found.id);
+          const exact = instructors.find((i) => normTr(i.full_name) === p);
+          const found = exact || instructors.find((i) => normTr(i.full_name).includes(p));
+          if (found && !ids.includes(found.id)) ids.push(found.id);
         }
         return ids;
       };
 
+      const numOr = (val: unknown, fallback: number): number => {
+        if (val === '' || val == null) return fallback;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : fallback;
+      };
+
+      const currentUser = request.currentUser!;
       const tx = db.transaction(() => {
         rows.forEach((raw, idx) => {
           const rowNum = idx + 1;
           try {
             if (entity === 'departments') {
+              if (currentUser.role !== 'admin') throw new Error('Yalnızca yöneticiler bölüm aktarabilir.');
               const name = String(raw.name || '').trim();
               const code = String(raw.code || '').trim();
               if (!name || !code) throw new Error('Bölüm adı ve kodu zorunludur.');
@@ -940,7 +1045,7 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
                 name,
                 code,
                 color,
-                Number(raw.sort_order) || 0
+                numOr(raw.sort_order, 0)
               );
               imported++;
             } else if (entity === 'programs') {
@@ -950,21 +1055,30 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
               if (!name || !code || !deptId) {
                 throw new Error('Program adı, kodu ve geçerli bir bölüm kodu/adı zorunludur.');
               }
-              const grade = Math.min(4, Math.max(1, Number(raw.grade_level) || 1));
-              const edu = String(raw.education_type || 'NO').toUpperCase() === 'IO' ? 'IO' : 'NO';
+              if (currentUser.role === 'department_head' && currentUser.department_id !== deptId) {
+                throw new Error('Yalnızca kendi bölümünüze program aktarabilirsiniz.');
+              }
+              const grade = Math.min(4, Math.max(1, numOr(raw.grade_level, 1)));
+              const rawEdu = normTr(raw.education_type || 'no');
+              const edu =
+                rawEdu === 'io' || rawEdu === 'iö' || rawEdu === 'i.ö' || rawEdu.includes('ikinci') ? 'IO' : 'NO';
               db.prepare(
                 'INSERT INTO programs (department_id, name, code, grade_level, education_type, student_count) VALUES (?, ?, ?, ?, ?, ?)'
-              ).run(deptId, name, code, grade, edu, Number(raw.student_count) || 30);
+              ).run(deptId, name, code, grade, edu, Math.max(0, numOr(raw.student_count, 30)));
               imported++;
             } else if (entity === 'instructors') {
               const fullName = String(raw.full_name || '').trim();
               if (!fullName) throw new Error('Ad Soyad zorunludur.');
               const title = String(raw.title || 'Öğr. Gör.').trim();
               const deptId = findDeptId(raw.department_code ?? raw.department_id);
+              if (currentUser.role === 'department_head' && currentUser.department_id !== deptId) {
+                throw new Error('Yalnızca kendi bölümünüze öğretim elemanı aktarabilirsiniz.');
+              }
               const canInvig =
                 raw.can_invigilate === false ||
-                String(raw.can_invigilate || '').toLowerCase() === 'hayır' ||
-                String(raw.can_invigilate || '') === '0'
+                normTr(raw.can_invigilate) === 'hayır' ||
+                normTr(raw.can_invigilate) === 'hayir' ||
+                String(raw.can_invigilate ?? '') === '0'
                   ? 0
                   : 1;
               db.prepare(
@@ -978,7 +1092,7 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
                 raw.phone ? String(raw.phone).trim() : null,
                 canInvig,
                 raw.exempt_reason ? String(raw.exempt_reason).trim() : null,
-                Number(raw.max_daily_tasks) || 2,
+                Math.min(8, Math.max(0, numOr(raw.max_daily_tasks, 2))),
                 randomToken()
               );
               imported++;
@@ -989,33 +1103,45 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
               if (!code || !name || !progId) {
                 throw new Error('Ders kodu, adı ve geçerli bir program kodu/adı zorunludur.');
               }
+              if (currentUser.role === 'department_head') {
+                const pRow = db.prepare('SELECT department_id FROM programs WHERE id = ?').get(progId) as
+                  | { department_id: number }
+                  | undefined;
+                if (!pRow || pRow.department_id !== currentUser.department_id) {
+                  throw new Error('Yalnızca kendi bölümünüzün programlarına ders aktarabilirsiniz.');
+                }
+              }
               const instIds = findInstructorIds(raw.instructor_names ?? raw.instructor_name);
-              const duration = Number(raw.exam_duration_min) || 60;
-              const rawType = String(raw.exam_type || 'written').toLowerCase();
+              const duration = Math.min(300, Math.max(15, numOr(raw.exam_duration_min, 60)));
+              const rawType = normTr(raw.exam_type || 'written');
               const typeMap: Record<string, string> = {
                 written: 'written',
                 yazılı: 'written',
+                yazili: 'written',
                 practical: 'practical',
                 uygulamalı: 'practical',
+                uygulamali: 'practical',
                 project: 'project',
                 proje: 'project',
                 oral: 'oral',
                 sözlü: 'oral',
+                sozlu: 'oral',
                 jury: 'jury',
                 jüri: 'jury',
+                juri: 'jury',
               };
               const examType = typeMap[rawType] || 'written';
               db.prepare(
                 `INSERT INTO courses (code, name, program_id, instructor_ids_json, student_count, exam_duration_min, exam_type)
                  VALUES (?, ?, ?, ?, ?, ?, ?)`
-              ).run(code, name, progId, JSON.stringify(instIds), Number(raw.student_count) || 30, duration, examType);
+              ).run(code, name, progId, JSON.stringify(instIds), Math.max(1, numOr(raw.student_count, 30)), duration, examType);
               imported++;
             } else if (entity === 'rooms') {
               const code = String(raw.code || '').trim();
               const name = String(raw.name || code).trim();
               if (!code) throw new Error('Salon kodu zorunludur.');
               const building = String(raw.building || 'Ana Bina').trim();
-              const rawType = String(raw.room_type || 'classroom').toLowerCase();
+              const rawType = normTr(raw.room_type || 'classroom');
               const roomTypeMap: Record<string, string> = {
                 classroom: 'classroom',
                 derslik: 'classroom',
@@ -1023,14 +1149,18 @@ export async function academicRoutes(app: FastifyInstance): Promise<void> {
                 amfi: 'amphitheater',
                 computer_lab: 'computer_lab',
                 'bilgisayar labı': 'computer_lab',
+                'bilgisayar laboratuvarı': 'computer_lab',
                 drawing_lab: 'drawing_lab',
                 'çizim salonu': 'drawing_lab',
                 workshop: 'workshop',
                 atölye: 'workshop',
               };
               const roomType = roomTypeMap[rawType] || 'classroom';
-              const normalCap = Number(raw.normal_capacity) || 40;
-              const examCap = Number(raw.exam_capacity) || Math.max(10, Math.floor(normalCap * 0.6));
+              const normalCap = Math.max(1, numOr(raw.normal_capacity, 40));
+              const examCap = Math.min(
+                normalCap,
+                Math.max(1, numOr(raw.exam_capacity, Math.max(10, Math.floor(normalCap * 0.6))))
+              );
               const features = raw.features
                 ? String(raw.features)
                     .split(/[,;]/)

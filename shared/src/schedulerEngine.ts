@@ -166,7 +166,7 @@ export function getActiveExamDates(term: ExamTermDTO): string[] {
   const cur = new Date(`${term.start_date}T12:00:00Z`);
   const last = new Date(`${term.end_date}T12:00:00Z`);
   let guard = 0;
-  while (cur <= last && guard < 60) {
+  while (cur <= last && guard < 120) {
     const iso = cur.toISOString().slice(0, 10);
     if (!excluded.has(iso)) {
       dates.push(iso);
@@ -307,14 +307,20 @@ export function isInstructorUnavailableAt(
   instructorId: number,
   examDate: string,
   startTime: string,
-  unavailability: InstructorUnavailabilityDTO[]
+  unavailability: InstructorUnavailabilityDTO[],
+  durationMin = 60
 ): boolean {
   const dow = getIsoDayOfWeek(examDate);
+  const startMin = timeToMinutes(startTime);
   return unavailability.some((u) => {
     if (u.instructor_id !== instructorId) return false;
     const matchesDay = u.exam_date ? u.exam_date === examDate : u.day_of_week === dow;
     if (!matchesDay) return false;
-    return u.session_label === startTime || u.session_label === 'ALL';
+    if (u.session_label === 'ALL' || u.session_label === startTime) return true;
+    if (/^\d{2}:\d{2}$/.test(u.session_label)) {
+      return intervalsOverlap(startMin, durationMin, timeToMinutes(u.session_label), 60);
+    }
+    return false;
   });
 }
 
@@ -364,18 +370,59 @@ export function validateSchedule(ctx: SchedulerContext): ScheduleValidationRepor
     const course = courseMap.get(ex.course_id);
     if (!course) continue;
 
-    // Rule 4 (Critical): Student count > total exam_capacity
-    const totalRoomCap = ex.rooms.reduce((sum, alloc) => {
-      const rm = roomMap.get(alloc.room_id);
-      return sum + (rm && rm.status === 'active' ? rm.exam_capacity : 0);
-    }, 0);
+    // Rule 4 (Critical): Student count > total exam_capacity OR per-room overflow / inactive room
+    const seenRoomIds = new Set<number>();
+    let totalRoomCap = 0;
+    let totalAllocated = 0;
+    let perRoomOverflowMsg: string | null = null;
+    let inactiveRoomMsg: string | null = null;
 
-    if (ex.rooms.length === 0 || course.student_count > totalRoomCap) {
+    for (const alloc of ex.rooms) {
+      const rm = roomMap.get(alloc.room_id);
+      if (!rm) continue;
+      if (rm.status !== 'active') {
+        inactiveRoomMsg = `${course.code} sınavına atanan ${rm.code} salonu şu an aktif değil (${rm.status}).`;
+        continue;
+      }
+      if (!seenRoomIds.has(alloc.room_id)) {
+        seenRoomIds.add(alloc.room_id);
+        totalRoomCap += rm.exam_capacity;
+      }
+      totalAllocated += alloc.allocated_count;
+      if (alloc.allocated_count > rm.exam_capacity) {
+        perRoomOverflowMsg = `${course.code} için ${rm.code} salonuna (${rm.exam_capacity} kapasite) ${alloc.allocated_count} öğrenci atanmış.`;
+      }
+    }
+
+    if (inactiveRoomMsg) {
+      addIssue({
+        code: 'CAPACITY_OVERFLOW',
+        severity: 'critical',
+        examIds: [ex.id],
+        message: inactiveRoomMsg,
+      });
+    }
+
+    if (perRoomOverflowMsg) {
+      addIssue({
+        code: 'CAPACITY_OVERFLOW',
+        severity: 'critical',
+        examIds: [ex.id],
+        message: perRoomOverflowMsg,
+      });
+    } else if (ex.rooms.length === 0 || course.student_count > totalRoomCap) {
       addIssue({
         code: 'CAPACITY_OVERFLOW',
         severity: 'critical',
         examIds: [ex.id],
         message: `${course.code} (${course.student_count} öğrenci) için atanan salon kapasitesi yetersiz (${totalRoomCap}).`,
+      });
+    } else if (totalAllocated > 0 && totalAllocated < course.student_count) {
+      addIssue({
+        code: 'CAPACITY_OVERFLOW',
+        severity: 'warning',
+        examIds: [ex.id],
+        message: `${course.code} dersinde ${course.student_count} öğrenciden yalnızca ${totalAllocated} kişi salonlara dağıtılmış.`,
       });
     }
 
@@ -397,7 +444,7 @@ export function validateSchedule(ctx: SchedulerContext): ScheduleValidationRepor
 
     // Rule 6a (Warning): Instructor unavailability
     for (const instId of getExamInstructorIds(ex)) {
-      if (isInstructorUnavailableAt(instId, ex.exam_date, ex.start_time, ctx.unavailability)) {
+      if (isInstructorUnavailableAt(instId, ex.exam_date, ex.start_time, ctx.unavailability, ex.duration_min)) {
         const inst = instructorMap.get(instId);
         addIssue({
           code: 'INSTRUCTOR_UNAVAILABLE',
@@ -900,13 +947,19 @@ export function autoAssignInvigilators(ctx: SchedulerContext): AutoInvigilatorRe
     instId: number,
     examDate: string,
     startTime: string,
-    durationMin: number
+    durationMin: number,
+    currentExamId?: number
   ): boolean => {
     const startA = timeToMinutes(startTime);
     for (const ex of updatedExams) {
       if (ex.exam_date !== examDate) continue;
       if (!intervalsOverlap(startA, durationMin, timeToMinutes(ex.start_time), ex.duration_min)) continue;
       if (ex.invigilators.some((inv) => inv.instructor_id === instId)) return true;
+      // Also prevent assigning an instructor to another exam while their own course exam runs
+      if (ex.id !== currentExamId) {
+        const c = courseMap.get(ex.course_id);
+        if (c && c.instructor_ids.includes(instId)) return true;
+      }
     }
     return false;
   };
@@ -914,9 +967,11 @@ export function autoAssignInvigilators(ctx: SchedulerContext): AutoInvigilatorRe
   const getDailyLoad = (instId: number, examDate: string): number => {
     let cnt = 0;
     for (const ex of updatedExams) {
-      if (ex.exam_date === examDate && ex.invigilators.some((inv) => inv.instructor_id === instId)) {
-        cnt++;
-      }
+      if (ex.exam_date !== examDate) continue;
+      const c = courseMap.get(ex.course_id);
+      const isInvig = ex.invigilators.some((inv) => inv.instructor_id === instId);
+      const isOwner = Boolean(c && c.instructor_ids.includes(instId));
+      if (isInvig || isOwner) cnt++;
     }
     return cnt;
   };
@@ -939,20 +994,24 @@ export function autoAssignInvigilators(ctx: SchedulerContext): AutoInvigilatorRe
     );
 
   for (const { ex } of order) {
-    if (ex.is_pinned && ex.invigilators.length > 0) continue;
     const course = courseMap.get(ex.course_id);
     const roomIds: Array<number | null> =
       ex.rooms.length > 0 ? ex.rooms.map((r) => r.room_id) : [null];
 
+    if (ex.is_pinned && ex.invigilators.length >= roomIds.length) continue;
+
     roomIds.forEach((roomId, roomIdx) => {
+      if (ex.is_pinned && ex.invigilators.some((iv) => iv.room_id === roomId)) {
+        return;
+      }
       // 1. Prefer course's own instructor for the first room if eligible & free
       if (roomIdx === 0 && course && course.instructor_ids.length > 0) {
         const owner = eligibleInstructors.find(
           (inst) =>
             course.instructor_ids.includes(inst.id) &&
-            !isInstructorBusy(inst.id, ex.exam_date, ex.start_time, ex.duration_min) &&
-            !isInstructorUnavailableAt(inst.id, ex.exam_date, ex.start_time, ctx.unavailability) &&
-            getDailyLoad(inst.id, ex.exam_date) < inst.max_daily_tasks
+            !isInstructorBusy(inst.id, ex.exam_date, ex.start_time, ex.duration_min, ex.id) &&
+            !isInstructorUnavailableAt(inst.id, ex.exam_date, ex.start_time, ctx.unavailability, ex.duration_min) &&
+            getDailyLoad(inst.id, ex.exam_date) <= inst.max_daily_tasks
         );
         if (owner) {
           ex.invigilators.push({ room_id: roomId, instructor_id: owner.id, role: 'primary' });
@@ -965,8 +1024,8 @@ export function autoAssignInvigilators(ctx: SchedulerContext): AutoInvigilatorRe
       const candidates = eligibleInstructors
         .filter(
           (inst) =>
-            !isInstructorBusy(inst.id, ex.exam_date, ex.start_time, ex.duration_min) &&
-            !isInstructorUnavailableAt(inst.id, ex.exam_date, ex.start_time, ctx.unavailability) &&
+            !isInstructorBusy(inst.id, ex.exam_date, ex.start_time, ex.duration_min, ex.id) &&
+            !isInstructorUnavailableAt(inst.id, ex.exam_date, ex.start_time, ctx.unavailability, ex.duration_min) &&
             getDailyLoad(inst.id, ex.exam_date) < inst.max_daily_tasks
         )
         .sort((a, b) => {

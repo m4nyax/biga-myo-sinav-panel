@@ -9,6 +9,7 @@ const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 14; // 14 days
 
 interface SessionPayload {
   uid: number;
+  tv: number;
   exp: number;
 }
 
@@ -47,9 +48,10 @@ function verifyToken(token: string): SessionPayload | null {
   }
 }
 
-export function setSessionCookie(reply: FastifyReply, userId: number): void {
+export function setSessionCookie(reply: FastifyReply, userId: number, tokenVersion = 1): void {
   const token = signToken({
     uid: userId,
+    tv: tokenVersion,
     exp: Date.now() + SESSION_MAX_AGE_SEC * 1000,
   });
   reply.setCookie(SESSION_COOKIE_NAME, token, {
@@ -75,13 +77,19 @@ export function getUserFromRequest(request: FastifyRequest): UserDTO | null {
   const db = getDb();
   const row = db
     .prepare(
-      `SELECT id, full_name, title, department_id, email_or_username, role, theme_pref, created_at
+      `SELECT id, full_name, title, department_id, email_or_username, role, theme_pref, created_at, token_version
        FROM users
        WHERE id = ? AND deleted_at IS NULL`
     )
-    .get(payload.uid) as UserDTO | undefined;
+    .get(payload.uid) as (UserDTO & { token_version?: number }) | undefined;
 
-  return row ?? null;
+  if (!row) return null;
+  if (payload.tv !== undefined && row.token_version !== undefined && payload.tv !== row.token_version) {
+    return null;
+  }
+
+  const { token_version: _tv, ...user } = row;
+  return user;
 }
 
 declare module 'fastify' {

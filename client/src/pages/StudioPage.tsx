@@ -286,12 +286,21 @@ export function StudioPage() {
     Array<{ course_code: string; course_name: string; change: string; from: string | null; to: string | null }>
   >([]);
   const [toast, setToast] = useState<string | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
+  const fetchLiveStatus = useSettingsStore((s) => s.fetchLiveStatus);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   const showToast = (msg: string) => {
+    setErrorToast(null);
     setToast(msg);
     setTimeout(() => setToast(null), 3500);
+  };
+
+  const showError = (err: unknown, fallback: string) => {
+    setToast(null);
+    setErrorToast(err instanceof Error ? err.message : fallback);
+    setTimeout(() => setErrorToast(null), 5000);
   };
 
   const loadDrafts = useCallback(async () => {
@@ -336,15 +345,18 @@ export function StudioPage() {
   );
 
   useEffect(() => {
-    if (selectedExam) {
-      setNoteDraft(selectedExam.note || '');
-      apiFetch<{ suggestions: SlotSuggestion[] }>(`/api/scheduler/exams/${selectedExam.id}/suggestions`)
+    if (selectedExamId && grid) {
+      const ex = grid.exams.find((e) => e.id === selectedExamId);
+      setNoteDraft(ex?.note || '');
+      apiFetch<{ suggestions: SlotSuggestion[] }>(`/api/scheduler/exams/${selectedExamId}/suggestions`)
         .then((res) => setSuggestions(res.suggestions))
         .catch(() => setSuggestions([]));
     } else {
       setSuggestions([]);
     }
-  }, [selectedExam]);
+    // Intentionally keyed on selectedExamId so editing rooms/invigilators does not wipe unsaved noteDraft
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedExamId]);
 
   const schedulerCtx: SchedulerContext | null = useMemo(() => {
     if (!grid) return null;
@@ -376,25 +388,30 @@ export function StudioPage() {
         nextTime: startTime,
       };
 
-      const res = await apiFetch<{ exams: HydratedExam[]; report: ScheduleValidationReport }>(
-        '/api/scheduler/exams/move',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            draft_id: selectedDraftId,
-            course_id: courseId,
-            exam_date: examDate,
-            start_time: startTime,
-          }),
+      try {
+        const res = await apiFetch<{ exams: HydratedExam[]; report: ScheduleValidationReport }>(
+          '/api/scheduler/exams/move',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              draft_id: selectedDraftId,
+              course_id: courseId,
+              exam_date: examDate,
+              start_time: startTime,
+            }),
+          }
+        );
+        setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
+        fetchLiveStatus();
+        if (recordUndo) {
+          setUndoStack((s) => [...s.slice(-24), action]);
+          setRedoStack([]);
         }
-      );
-      setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
-      if (recordUndo) {
-        setUndoStack((s) => [...s.slice(-24), action]);
-        setRedoStack([]);
+      } catch (err) {
+        showError(err, 'Sınav taşınamadı.');
       }
     },
-    [selectedDraftId, grid]
+    [selectedDraftId, grid, fetchLiveStatus]
   );
 
   const handleUndo = useCallback(async () => {
@@ -413,9 +430,19 @@ export function StudioPage() {
     await performMove(last.courseId, last.nextDate, last.nextTime, false);
   }, [redoStack, performMove]);
 
-  // Ctrl+Z / Ctrl+Y shortcuts
+  // Ctrl+Z / Ctrl+Y shortcuts (ignored when typing inside form inputs)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const el = document.activeElement;
+      if (
+        el &&
+        (el.tagName === 'INPUT' ||
+          el.tagName === 'TEXTAREA' ||
+          el.tagName === 'SELECT' ||
+          (el as HTMLElement).isContentEditable)
+      ) {
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
@@ -448,7 +475,16 @@ export function StudioPage() {
   };
 
   const handleAutoDistribute = async () => {
-    if (!selectedDraftId) return;
+    if (!selectedDraftId || !grid) return;
+    const unpinnedCount = grid.exams.filter((e) => !e.is_pinned).length;
+    if (
+      unpinnedCount > 0 &&
+      !confirm(
+        `Kilitli olmayan ${unpinnedCount} sınav yeniden yerleştirilecek ve mevcut salon/gözetmen atamaları sıfırlanacak. Devam edilsin mi?`
+      )
+    ) {
+      return;
+    }
     setBusy(true);
     try {
       const res = await apiFetch<{
@@ -458,11 +494,15 @@ export function StudioPage() {
         report: ScheduleValidationReport;
       }>(`/api/scheduler/drafts/${selectedDraftId}/auto-distribute`, { method: 'POST' });
       setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
+      setSelectedExamId(null);
+      fetchLiveStatus();
       showToast(
         `Otomatik dağıtım: ${res.placedCount} sınav yerleştirildi${
           res.unplaced.length > 0 ? `, ${res.unplaced.length} ders havuzda kaldı.` : '.'
         }`
       );
+    } catch (err) {
+      showError(err, 'Otomatik dağıtım başarısız oldu.');
     } finally {
       setBusy(false);
     }
@@ -471,73 +511,104 @@ export function StudioPage() {
   const handlePublish = async () => {
     if (!selectedDraftId) return;
     if (!confirm('Bu taslak yayınlansın mı? Sonraki değişiklikler DEĞİŞTİ etiketiyle takip edilir.')) return;
-    await apiFetch(`/api/scheduler/drafts/${selectedDraftId}/publish`, { method: 'POST' });
-    await loadDrafts();
-    await loadGrid(selectedDraftId);
-    showToast('Taslak yayınlandı ve revizyon takibi etkinleştirildi.');
+    try {
+      await apiFetch(`/api/scheduler/drafts/${selectedDraftId}/publish`, { method: 'POST' });
+      await loadDrafts();
+      await loadGrid(selectedDraftId);
+      fetchLiveStatus();
+      showToast('Taslak yayınlandı ve revizyon takibi etkinleştirildi.');
+    } catch (err) {
+      showError(err, 'Taslak yayınlanamadı.');
+    }
   };
 
   const handleCreateDraft = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!grid) return;
-    const res = await apiFetch<{ draft: DraftMeta }>('/api/scheduler/drafts', {
-      method: 'POST',
-      body: JSON.stringify({
-        term_id: grid.term.id,
-        name: newDraftForm.name,
-        version_label: newDraftForm.version_label,
-        clone_from_draft_id: newDraftForm.clone ? grid.draft.id : null,
-      }),
-    });
-    setNewDraftOpen(false);
-    await loadDrafts();
-    setSelectedDraftId(res.draft.id);
-    showToast(`Yeni taslak oluşturuldu: ${res.draft.name}`);
+    try {
+      const res = await apiFetch<{ draft: DraftMeta }>('/api/scheduler/drafts', {
+        method: 'POST',
+        body: JSON.stringify({
+          term_id: grid.term.id,
+          name: newDraftForm.name,
+          version_label: newDraftForm.version_label,
+          clone_from_draft_id: newDraftForm.clone ? grid.draft.id : null,
+        }),
+      });
+      setNewDraftOpen(false);
+      await loadDrafts();
+      setSelectedDraftId(res.draft.id);
+      showToast(`Yeni taslak oluşturuldu: ${res.draft.name}`);
+    } catch (err) {
+      showError(err, 'Taslak oluşturulamadı.');
+    }
   };
 
   const runDiff = async (otherId: number) => {
     if (!selectedDraftId) return;
     setDiffTargetId(otherId);
-    const res = await apiFetch<{
-      diffs: Array<{ course_code: string; course_name: string; change: string; from: string | null; to: string | null }>;
-    }>(`/api/scheduler/drafts/${selectedDraftId}/diff/${otherId}`);
-    setDiffRows(res.diffs);
+    try {
+      const res = await apiFetch<{
+        diffs: Array<{ course_code: string; course_name: string; change: string; from: string | null; to: string | null }>;
+      }>(`/api/scheduler/drafts/${selectedDraftId}/diff/${otherId}`);
+      setDiffRows(res.diffs);
+    } catch (err) {
+      showError(err, 'Taslaklar karşılaştırılamadı.');
+    }
   };
 
   const togglePin = async (ex: HydratedExam) => {
-    const res = await apiFetch<{ exams: HydratedExam[]; report: ScheduleValidationReport }>(
-      `/api/scheduler/exams/${ex.id}/pin`,
-      { method: 'POST', body: JSON.stringify({ is_pinned: !ex.is_pinned }) }
-    );
-    setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
+    try {
+      const res = await apiFetch<{ exams: HydratedExam[]; report: ScheduleValidationReport }>(
+        `/api/scheduler/exams/${ex.id}/pin`,
+        { method: 'POST', body: JSON.stringify({ is_pinned: !ex.is_pinned }) }
+      );
+      setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
+    } catch (err) {
+      showError(err, 'Kilit durumu güncellenemedi.');
+    }
   };
 
   const saveRoomsForExam = async (ex: HydratedExam, rooms: Array<{ room_id: number; allocated_count: number }>) => {
-    const res = await apiFetch<{ exams: HydratedExam[]; report: ScheduleValidationReport }>(
-      `/api/scheduler/exams/${ex.id}/rooms`,
-      { method: 'POST', body: JSON.stringify({ rooms }) }
-    );
-    setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
+    try {
+      const res = await apiFetch<{ exams: HydratedExam[]; report: ScheduleValidationReport }>(
+        `/api/scheduler/exams/${ex.id}/rooms`,
+        { method: 'POST', body: JSON.stringify({ rooms }) }
+      );
+      setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
+      fetchLiveStatus();
+    } catch (err) {
+      showError(err, 'Salon dağılımı güncellenemedi.');
+    }
   };
 
   const saveInvigilatorsForExam = async (
     ex: HydratedExam,
     invigilators: Array<{ room_id: number | null; instructor_id: number; role: 'primary' | 'assistant' | 'jury' }>
   ) => {
-    const res = await apiFetch<{ exams: HydratedExam[]; report: ScheduleValidationReport }>(
-      `/api/scheduler/exams/${ex.id}/invigilators`,
-      { method: 'POST', body: JSON.stringify({ invigilators }) }
-    );
-    setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
+    try {
+      const res = await apiFetch<{ exams: HydratedExam[]; report: ScheduleValidationReport }>(
+        `/api/scheduler/exams/${ex.id}/invigilators`,
+        { method: 'POST', body: JSON.stringify({ invigilators }) }
+      );
+      setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
+      fetchLiveStatus();
+    } catch (err) {
+      showError(err, 'Gözetmen ataması güncellenemedi.');
+    }
   };
 
   const saveNoteForExam = async (ex: HydratedExam) => {
-    const res = await apiFetch<{ exams: HydratedExam[]; report: ScheduleValidationReport }>(
-      `/api/scheduler/exams/${ex.id}/note`,
-      { method: 'POST', body: JSON.stringify({ note: noteDraft }) }
-    );
-    setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
-    showToast('Sınav notu kaydedildi.');
+    try {
+      const res = await apiFetch<{ exams: HydratedExam[]; report: ScheduleValidationReport }>(
+        `/api/scheduler/exams/${ex.id}/note`,
+        { method: 'POST', body: JSON.stringify({ note: noteDraft }) }
+      );
+      setGrid((prev) => (prev ? { ...prev, exams: res.exams, report: res.report } : prev));
+      showToast('Sınav notu kaydedildi.');
+    } catch (err) {
+      showError(err, 'Not kaydedilemedi.');
+    }
   };
 
   if (loading && !grid) {
@@ -601,6 +672,14 @@ export function StudioPage() {
         <div className="p-3 rounded-lg text-[13px] bg-[var(--semantic-success-bg)] text-[var(--semantic-success)] flex items-center justify-between">
           <span>{toast}</span>
           <button type="button" onClick={() => setToast(null)} className="cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+      {errorToast && (
+        <div className="p-3 rounded-lg text-[13px] bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)] flex items-center justify-between">
+          <span>{errorToast}</span>
+          <button type="button" onClick={() => setErrorToast(null)} className="cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>

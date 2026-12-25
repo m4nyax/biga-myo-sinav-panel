@@ -152,8 +152,9 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const { slot, dataUrl } = parsed.data;
-      if (dataUrl && !dataUrl.startsWith('data:image/')) {
-        return reply.code(400).send({ error: 'Yalnızca geçerli görsel (PNG/JPG/WebP) yüklenebilir.' });
+      const allowedLogoPrefix = /^data:image\/(png|jpeg|jpg|webp);base64,/i;
+      if (dataUrl && !allowedLogoPrefix.test(dataUrl)) {
+        return reply.code(400).send({ error: 'Yalnızca PNG, JPG veya WebP formatında görsel yüklenebilir.' });
       }
       if (dataUrl && dataUrl.length > 2_500_000) {
         return reply.code(400).send({ error: 'Logo dosyası 2 MB sınırını aşmamalıdır.' });

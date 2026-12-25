@@ -13,8 +13,10 @@ const QUICK_PAGES = [
   { to: '/takvim', label: 'Akademik Takvim' },
   { to: '/studyo', label: 'Sınav Stüdyosu' },
   { to: '/gozetmenler', label: 'Gözetmen & Yük' },
+  { to: '/ders-programi', label: 'Haftalık Ders Programı' },
   { to: '/baski', label: 'Baskı Stüdyosu' },
   { to: '/evraklar', label: 'Sınav Evrakları' },
+  { to: '/takip', label: 'Evrak & Not Takibi' },
   { to: '/ayarlar', label: 'Ayarlar & Çöp Kutusu' },
 ];
 
@@ -33,20 +35,27 @@ export function QuickSearchModal({ onClose }: { onClose: () => void }) {
     const trimmed = query.trim();
     if (!trimmed) {
       setResults([]);
+      setLoading(false);
       return;
     }
+    let cancelled = false;
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
         const res = await apiFetch<{ results: GlobalSearchResultDTO[] }>(
           `/api/system/search?q=${encodeURIComponent(trimmed)}`
         );
-        setResults(res.results);
+        if (!cancelled) setResults(res.results);
+      } catch {
+        if (!cancelled) setResults([]);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }, 180);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [query]);
 
   const filteredPages = query.trim()

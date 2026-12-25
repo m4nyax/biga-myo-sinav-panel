@@ -12,6 +12,7 @@ import {
   type ScheduledExamInput,
 } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
+import { useSettingsStore } from '../store/settingsStore';
 
 interface LoadPayload {
   draft: { id: number; name: string; version_label: string };
@@ -24,6 +25,8 @@ interface LoadPayload {
 }
 
 export function InvigilatorsPage() {
+  const activeTermId = useSettingsStore((s) => s.activeTermId);
+  const fetchLiveStatus = useSettingsStore((s) => s.fetchLiveStatus);
   const [data, setData] = useState<LoadPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -33,18 +36,20 @@ export function InvigilatorsPage() {
     oldInstructorId: number;
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<LoadPayload>('/api/scheduler/invigilators/load');
+      const q = activeTermId ? `?termId=${activeTermId}` : '';
+      const res = await apiFetch<LoadPayload>(`/api/scheduler/invigilators/load${q}`);
       setData(res);
     } catch {
       setData(null);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeTermId]);
 
   useEffect(() => {
     loadData();
@@ -53,14 +58,18 @@ export function InvigilatorsPage() {
   const handleAutoAssign = async () => {
     if (!data) return;
     setBusy(true);
+    setError(null);
     try {
       const res = await apiFetch<{ assignedCount: number; unfilledSlots: unknown[] }>(
         `/api/scheduler/drafts/${data.draft.id}/auto-invigilators`,
         { method: 'POST' }
       );
       await loadData();
+      fetchLiveStatus();
       setToast(`Adil gözetmen dağıtımı tamamlandı: ${res.assignedCount} görev atandı.`);
       setTimeout(() => setToast(null), 3500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gözetmen dağıtımı başarısız oldu.');
     } finally {
       setBusy(false);
     }
@@ -68,19 +77,25 @@ export function InvigilatorsPage() {
 
   const handleReplace = async (newInstructorId: number) => {
     if (!swapSlot) return;
-    await apiFetch('/api/scheduler/invigilators/swap', {
-      method: 'POST',
-      body: JSON.stringify({
-        exam_id: swapSlot.exam.id,
-        room_id: swapSlot.roomId,
-        old_instructor_id: swapSlot.oldInstructorId,
-        new_instructor_id: newInstructorId,
-      }),
-    });
-    setSwapSlot(null);
-    await loadData();
-    setToast('Gözetmen başarıyla değiştirildi.');
-    setTimeout(() => setToast(null), 3000);
+    setError(null);
+    try {
+      await apiFetch('/api/scheduler/invigilators/swap', {
+        method: 'POST',
+        body: JSON.stringify({
+          exam_id: swapSlot.exam.id,
+          room_id: swapSlot.roomId,
+          old_instructor_id: swapSlot.oldInstructorId,
+          new_instructor_id: newInstructorId,
+        }),
+      });
+      setSwapSlot(null);
+      await loadData();
+      fetchLiveStatus();
+      setToast('Gözetmen başarıyla değiştirildi.');
+      setTimeout(() => setToast(null), 3000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gözetmen değiştirilemedi.');
+    }
   };
 
   if (loading) {
@@ -100,21 +115,36 @@ export function InvigilatorsPage() {
   const loadMap = new Map(data.loads.map((l) => [l.instructor_id, l]));
   const maxLoad = Math.max(1, ...data.loads.map((l) => l.total));
 
-  // Find eligible free backup instructors for selected swapSlot
+  // Find eligible free backup instructors for selected swapSlot (checks invigilations, owned courses, unavailability, daily limit)
   const backupCandidates = swapSlot
     ? data.instructors
         .filter((inst) => {
           if (!inst.can_invigilate || inst.id === swapSlot.oldInstructorId) return false;
-          if (isInstructorUnavailableAt(inst.id, swapSlot.exam.exam_date, swapSlot.exam.start_time, data.unavailability)) {
+          if (
+            isInstructorUnavailableAt(
+              inst.id,
+              swapSlot.exam.exam_date,
+              swapSlot.exam.start_time,
+              data.unavailability,
+              swapSlot.exam.duration_min
+            )
+          ) {
             return false;
           }
+          const dailyCount = loadMap.get(inst.id)?.dailyCounts[swapSlot.exam.exam_date] ?? 0;
+          if (dailyCount >= inst.max_daily_tasks) return false;
+
           const startA = timeToMinutes(swapSlot.exam.start_time);
-          const busyAtTime = data.exams.some(
-            (ex) =>
-              ex.exam_date === swapSlot.exam.exam_date &&
-              intervalsOverlap(startA, swapSlot.exam.duration_min, timeToMinutes(ex.start_time), ex.duration_min) &&
-              ex.invigilators.some((iv) => iv.instructor_id === inst.id)
-          );
+          const busyAtTime = data.exams.some((ex) => {
+            if (ex.exam_date !== swapSlot.exam.exam_date) return false;
+            if (!intervalsOverlap(startA, swapSlot.exam.duration_min, timeToMinutes(ex.start_time), ex.duration_min)) {
+              return false;
+            }
+            const isInvig = ex.invigilators.some((iv) => iv.instructor_id === inst.id);
+            const c = courseMap.get(ex.course_id);
+            const isOwner = ex.id !== swapSlot.exam.id && Boolean(c && c.instructor_ids.includes(inst.id));
+            return isInvig || isOwner;
+          });
           return !busyAtTime;
         })
         .sort((a, b) => (loadMap.get(a.id)?.total ?? 0) - (loadMap.get(b.id)?.total ?? 0))
@@ -143,6 +173,11 @@ export function InvigilatorsPage() {
       {toast && (
         <div className="p-3 rounded-lg text-[13px] bg-[var(--semantic-success-bg)] text-[var(--semantic-success)]">
           {toast}
+        </div>
+      )}
+      {error && (
+        <div className="p-3 rounded-lg text-[13px] bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)]">
+          {error}
         </div>
       )}
 

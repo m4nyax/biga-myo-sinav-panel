@@ -69,18 +69,28 @@ export function PublicSchedulePage() {
 
   const downloadIcs = (exams: PublicSchedulePayload['exams']) => {
     const pad = (n: number) => String(n).padStart(2, '0');
-    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Biga MYO//Ogrenci Takvimi//TR'];
+    const esc = (s: string) =>
+      s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Biga MYO//Ogrenci Takvimi//TR',
+      'X-WR-TIMEZONE:Europe/Istanbul',
+    ];
     exams.forEach((ex, idx) => {
-      const [y, m, d] = ex.exam_date.split('-');
+      const [y, m, d] = ex.exam_date.split('-').map(Number);
       const [hh, mm] = ex.start_time.split(':').map(Number);
-      const end = hh * 60 + mm + ex.duration_min;
+      const startDt = new Date(Date.UTC(y, m - 1, d, hh, mm));
+      const endDt = new Date(startDt.getTime() + ex.duration_min * 60_000);
+      const fmtDt = (dt: Date) =>
+        `${dt.getUTCFullYear()}${pad(dt.getUTCMonth() + 1)}${pad(dt.getUTCDate())}T${pad(dt.getUTCHours())}${pad(dt.getUTCMinutes())}00`;
       lines.push(
         'BEGIN:VEVENT',
         `UID:bmyo-pub-${ex.id}-${idx}@biga-sinav.duckdns.org`,
-        `DTSTART:${y}${m}${d}T${pad(hh)}${pad(mm)}00`,
-        `DTEND:${y}${m}${d}T${pad(Math.floor(end / 60))}${pad(end % 60)}00`,
-        `SUMMARY:${ex.course_code} ${ex.course_name}`,
-        `LOCATION:${ex.rooms.map((r) => `${r.code} (${r.building})`).join(', ') || 'Biga MYO'}`,
+        `DTSTART;TZID=Europe/Istanbul:${fmtDt(startDt)}`,
+        `DTEND;TZID=Europe/Istanbul:${fmtDt(endDt)}`,
+        `SUMMARY:${esc(`${ex.course_code} ${ex.course_name}`)}`,
+        `LOCATION:${esc(ex.rooms.map((r) => `${r.code} (${r.building})`).join(', ') || 'Biga MYO')}`,
         'END:VEVENT'
       );
     });
@@ -242,6 +252,13 @@ export function PublicSchedulePage() {
             </div>
           )}
         </div>
+
+        {data.institution.default_rules_text && (
+          <div className="surface-card p-4 space-y-1.5 text-[12px] text-[var(--text-secondary)] whitespace-pre-line">
+            <div className="font-bold text-[12.5px] text-[var(--text-primary)]">Sınav Kuralları ve Hatırlatmalar</div>
+            {data.institution.default_rules_text}
+          </div>
+        )}
       </main>
     </div>
   );

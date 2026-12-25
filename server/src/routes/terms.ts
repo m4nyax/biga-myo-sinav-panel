@@ -118,6 +118,9 @@ export async function termsRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const db = getDb();
+      const exists = db.prepare('SELECT id FROM exam_terms WHERE id = ? AND deleted_at IS NULL').get(id);
+      if (!exists) return reply.code(404).send({ error: 'Dönem bulunamadı.' });
+
       const tx = db.transaction(() => {
         if (t.is_active) {
           db.prepare('UPDATE exam_terms SET is_active = 0').run();
@@ -141,7 +144,9 @@ export async function termsRoutes(app: FastifyInstance): Promise<void> {
       });
       tx();
 
-      const updated = db.prepare('SELECT * FROM exam_terms WHERE id = ?').get(id) as RawTermRow | undefined;
+      const updated = db.prepare('SELECT * FROM exam_terms WHERE id = ? AND deleted_at IS NULL').get(id) as
+        | RawTermRow
+        | undefined;
       if (!updated) return reply.code(404).send({ error: 'Dönem bulunamadı.' });
       return { term: mapTerm(updated) };
     }
@@ -182,6 +187,9 @@ export async function termsRoutes(app: FastifyInstance): Promise<void> {
       if (!source) return reply.code(404).send({ error: 'Kaynak dönem bulunamadı.' });
 
       const c = parsed.data;
+      if (c.end_date < c.start_date) {
+        return reply.code(400).send({ error: 'Bitiş tarihi başlangıç tarihinden önce olamaz.' });
+      }
       let newTermId = 0;
       db.transaction(() => {
         const res = db
@@ -202,10 +210,72 @@ export async function termsRoutes(app: FastifyInstance): Promise<void> {
         newTermId = Number(res.lastInsertRowid);
 
         const pubCode = `BMYO-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-        db.prepare(
-          `INSERT INTO schedule_drafts (term_id, name, version_label, status, public_code, created_by)
-           VALUES (?, ?, 'v1.0', 'draft', ?, ?)`
-        ).run(newTermId, `${c.academic_year} ${c.semester} ${c.exam_kind} Taslak`, pubCode, request.currentUser!.id);
+        const draftRes = db
+          .prepare(
+            `INSERT INTO schedule_drafts (term_id, name, version_label, status, public_code, created_by)
+             VALUES (?, ?, 'v1.0', 'draft', ?, ?)`
+          )
+          .run(newTermId, `${c.academic_year} ${c.semester} ${c.exam_kind} Taslak`, pubCode, request.currentUser!.id);
+        const newDraftId = Number(draftRes.lastInsertRowid);
+
+        if (c.copy_schedule) {
+          const srcDraft = db
+            .prepare(
+              `SELECT id FROM schedule_drafts
+               WHERE term_id = ? AND deleted_at IS NULL
+               ORDER BY CASE WHEN status = 'published' THEN 0 ELSE 1 END, id DESC
+               LIMIT 1`
+            )
+            .get(source.id) as { id: number } | undefined;
+
+          if (srcDraft) {
+            const srcStartMs = new Date(`${source.start_date}T12:00:00Z`).getTime();
+            const newStartMs = new Date(`${c.start_date}T12:00:00Z`).getTime();
+            const newEndMs = new Date(`${c.end_date}T12:00:00Z`).getTime();
+            const offsetMs = newStartMs - srcStartMs;
+
+            const srcExams = db.prepare('SELECT * FROM exams WHERE draft_id = ?').all(srcDraft.id) as Array<
+              Record<string, unknown>
+            >;
+            const insExam = db.prepare(
+              `INSERT INTO exams (draft_id, course_id, common_group_id, exam_date, start_time, duration_min, is_pinned, note)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+            );
+            const insRoom = db.prepare(
+              'INSERT INTO exam_room_allocations (exam_id, room_id, allocated_count, sort_order) VALUES (?, ?, ?, ?)'
+            );
+            const insInv = db.prepare(
+              'INSERT INTO exam_invigilators (exam_id, room_id, instructor_id, role) VALUES (?, ?, ?, ?)'
+            );
+
+            for (const ex of srcExams) {
+              const exMs = new Date(`${String(ex.exam_date)}T12:00:00Z`).getTime();
+              const shiftedMs = Math.min(newEndMs, Math.max(newStartMs, exMs + offsetMs));
+              const shiftedDate = new Date(shiftedMs).toISOString().slice(0, 10);
+              const newExId = Number(
+                insExam.run(
+                  newDraftId,
+                  ex.course_id,
+                  ex.common_group_id,
+                  shiftedDate,
+                  ex.start_time,
+                  ex.duration_min,
+                  ex.is_pinned,
+                  ex.note
+                ).lastInsertRowid
+              );
+              const rAllocs = db
+                .prepare('SELECT * FROM exam_room_allocations WHERE exam_id = ?')
+                .all(ex.id) as Array<{ room_id: number; allocated_count: number; sort_order: number }>;
+              for (const ra of rAllocs) insRoom.run(newExId, ra.room_id, ra.allocated_count, ra.sort_order);
+
+              const invs = db
+                .prepare('SELECT * FROM exam_invigilators WHERE exam_id = ?')
+                .all(ex.id) as Array<{ room_id: number | null; instructor_id: number; role: string }>;
+              for (const iv of invs) insInv.run(newExId, iv.room_id, iv.instructor_id, iv.role);
+            }
+          }
+        }
       })();
 
       const created = db.prepare('SELECT * FROM exam_terms WHERE id = ?').get(newTermId) as RawTermRow;

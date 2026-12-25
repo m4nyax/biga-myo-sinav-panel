@@ -20,13 +20,16 @@ OUT_FILE="$BACKUP_DIR/sinav-panel-$STAMP.db"
 if command -v sqlite3 >/dev/null 2>&1; then
   sqlite3 "$DB_FILE" ".backup '$OUT_FILE'"
 else
-  node -e "
-    import('better-sqlite3').then(async ({ default: Database }) => {
-      const db = new Database('$DB_FILE', { readonly: true });
-      await db.backup('$OUT_FILE');
-      db.close();
-    });
-  "
+  (
+    cd "$APP_DIR"
+    DB_FILE="$DB_FILE" OUT_FILE="$OUT_FILE" node -e "
+      import('better-sqlite3').then(async ({ default: Database }) => {
+        const db = new Database(process.env.DB_FILE, { readonly: true });
+        await db.backup(process.env.OUT_FILE);
+        db.close();
+      });
+    "
+  )
 fi
 
 gzip -f "$OUT_FILE"

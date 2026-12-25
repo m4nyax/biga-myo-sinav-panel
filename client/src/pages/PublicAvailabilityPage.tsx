@@ -10,7 +10,7 @@ const WEEKDAYS = [
   { num: 4, label: 'Perşembe' },
   { num: 5, label: 'Cuma' },
 ];
-const SESSIONS = ['09:00', '10:30', '13:30', '15:00'];
+const DEFAULT_SESSIONS = ['09:00', '10:30', '13:30', '15:00'];
 
 export function PublicAvailabilityPage() {
   const { token } = useParams<{ token: string }>();
@@ -19,6 +19,7 @@ export function PublicAvailabilityPage() {
     full_name: string;
     availability_locked: boolean;
   } | null>(null);
+  const [sessions, setSessions] = useState<string[]>(DEFAULT_SESSIONS);
   const [unavailKeys, setUnavailKeys] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -36,6 +37,9 @@ export function PublicAvailabilityPage() {
       })
       .then((data) => {
         setInstructor(data.instructor);
+        if (Array.isArray(data.session_times) && data.session_times.length > 0) {
+          setSessions(data.session_times);
+        }
         const set = new Set<string>();
         for (const s of data.slots || []) {
           if (s.day_of_week) set.add(`${s.day_of_week}|${s.session_label}`);
@@ -154,7 +158,7 @@ export function PublicAvailabilityPage() {
               </tr>
             </thead>
             <tbody>
-              {SESSIONS.map((session) => (
+              {sessions.map((session) => (
                 <tr key={session}>
                   <td className="p-2 font-mono font-bold tabular-nums text-[var(--text-secondary)]">{session}</td>
                   {WEEKDAYS.map((day) => {

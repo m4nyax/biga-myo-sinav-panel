@@ -19,6 +19,7 @@ import type {
 } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
 import { ExcelImportModal } from '../components/ExcelImportModal';
+import { useSettingsStore } from '../store/settingsStore';
 
 const WEEKDAYS = [
   { num: 1, label: 'Pazartesi' },
@@ -27,9 +28,14 @@ const WEEKDAYS = [
   { num: 4, label: 'Perşembe' },
   { num: 5, label: 'Cuma' },
 ];
-const SESSIONS = ['09:00', '10:30', '13:30', '15:00'];
+const DEFAULT_SESSIONS = ['09:00', '10:30', '13:30', '15:00'];
 
 export function InstructorsPage() {
+  const terms = useSettingsStore((s) => s.terms);
+  const activeTermId = useSettingsStore((s) => s.activeTermId);
+  const activeTerm = terms.find((t) => t.id === activeTermId) || terms[0] || null;
+  const sessions = activeTerm?.session_times?.length ? activeTerm.session_times : DEFAULT_SESSIONS;
+
   const [instructors, setInstructors] = useState<InstructorDTO[]>([]);
   const [departments, setDepartments] = useState<DepartmentDTO[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -49,10 +55,10 @@ export function InstructorsPage() {
     ]);
     setInstructors(iRes.instructors);
     setDepartments(dRes.departments);
-    if (!selectedId && iRes.instructors.length > 0) {
-      setSelectedId(iRes.instructors[0].id);
-    }
-  }, [selectedId]);
+    setSelectedId((prev) =>
+      prev && iRes.instructors.some((i) => i.id === prev) ? prev : iRes.instructors[0]?.id ?? null
+    );
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -135,7 +141,10 @@ export function InstructorsPage() {
         phone: modal.phone || null,
         can_invigilate: modal.can_invigilate ?? true,
         exempt_reason: modal.can_invigilate === false ? modal.exempt_reason || null : null,
-        max_daily_tasks: Number(modal.max_daily_tasks) ?? 2,
+        max_daily_tasks:
+          modal.max_daily_tasks != null && Number.isFinite(Number(modal.max_daily_tasks))
+            ? Number(modal.max_daily_tasks)
+            : 2,
         notes: modal.notes || null,
       };
       if (modal.id) {
@@ -383,7 +392,7 @@ export function InstructorsPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {SESSIONS.map((session) => (
+                      {sessions.map((session) => (
                         <tr key={session}>
                           <td className="p-2 font-mono font-semibold tabular-nums text-[var(--text-secondary)]">
                             {session}

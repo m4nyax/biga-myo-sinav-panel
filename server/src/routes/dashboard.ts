@@ -1,7 +1,14 @@
 import type { FastifyInstance } from 'fastify';
-import type { AuditLogDTO, ChecklistItemDTO, DashboardSummaryDTO, ExamTermDTO } from '@sinav-panel/shared';
+import {
+  validateSchedule,
+  type AuditLogDTO,
+  type ChecklistItemDTO,
+  type DashboardSummaryDTO,
+  type ExamTermDTO,
+} from '@sinav-panel/shared';
 import { getDb } from '../db/connection.js';
 import { requireAuth } from '../middleware/auth.js';
+import { loadSchedulerContext } from './scheduler.js';
 
 function countActive(table: string): number {
   const db = getDb();
@@ -10,8 +17,9 @@ function countActive(table: string): number {
 }
 
 export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
-  app.get('/api/dashboard/summary', { preHandler: [requireAuth] }, async (): Promise<DashboardSummaryDTO> => {
+  app.get('/api/dashboard/summary', { preHandler: [requireAuth] }, async (request): Promise<DashboardSummaryDTO> => {
     const db = getDb();
+    const termIdParam = (request.query as { termId?: string }).termId;
 
     const departmentsCount = countActive('departments');
     const programsCount = countActive('programs');
@@ -19,11 +27,11 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
     const coursesCount = countActive('courses');
     const roomsCount = countActive('rooms');
 
-    const termRow = db
-      .prepare(
-        `SELECT * FROM exam_terms WHERE deleted_at IS NULL ORDER BY is_active DESC, id DESC LIMIT 1`
-      )
-      .get() as
+    const termRow = (
+      termIdParam
+        ? db.prepare('SELECT * FROM exam_terms WHERE id = ? AND deleted_at IS NULL').get(Number(termIdParam))
+        : db.prepare('SELECT * FROM exam_terms WHERE deleted_at IS NULL ORDER BY is_active DESC, id DESC LIMIT 1').get()
+    ) as
       | {
           id: number;
           academic_year: string;
@@ -56,6 +64,9 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
       : null;
 
     let activeDraft: DashboardSummaryDTO['activeDraft'] = null;
+    let conflictsCount = 0;
+    let warningsCount = 0;
+
     if (activeTerm) {
       const draftRow = db
         .prepare(
@@ -77,9 +88,22 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
 
       if (draftRow) {
         const scheduledExamsCount = (
-          db.prepare('SELECT COUNT(*) as c FROM exams WHERE draft_id = ?').get(draftRow.id) as { c: number }
+          db
+            .prepare(
+              `SELECT COUNT(*) as c FROM exams e
+               JOIN courses c ON c.id = e.course_id
+               WHERE e.draft_id = ? AND c.deleted_at IS NULL`
+            )
+            .get(draftRow.id) as { c: number }
         ).c;
         activeDraft = { ...draftRow, scheduledExamsCount };
+
+        const loaded = loadSchedulerContext(draftRow.id);
+        if (loaded) {
+          const report = validateSchedule(loaded.ctx);
+          conflictsCount = report.criticalCount;
+          warningsCount = report.warningCount;
+        }
       }
     }
 
@@ -103,8 +127,8 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
       roomsCount,
       activeTerm,
       activeDraft,
-      conflictsCount: 0,
-      warningsCount: 0,
+      conflictsCount,
+      warningsCount,
       isEmptyWorkspace,
       recentLogs,
     };

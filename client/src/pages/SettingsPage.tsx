@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Check, KeyRound, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
 import {
   DOC_THEME_LABELS,
   type DocTheme,
   type LogoMode,
+  type Signatory,
   type TrashItemDTO,
 } from '@sinav-panel/shared';
 import { BrandLogo, type BrandLogoVariant } from '../components/BrandLogo';
+import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { useSettingsStore } from '../store/settingsStore';
 import { apiFetch } from '../lib/api';
 
@@ -35,8 +37,14 @@ export function SettingsPage() {
   const [logoMode, setLogoMode] = useState<LogoMode>('redesigned');
   const [defaultDocTheme, setDefaultDocTheme] = useState<DocTheme>('corporate');
   const [showStudioCredit, setShowStudioCredit] = useState(false);
+  const [defaultRulesText, setDefaultRulesText] = useState('');
+  const [maxExamsPerDay, setMaxExamsPerDay] = useState(2);
+  const [minRestMinutes, setMinRestMinutes] = useState(15);
+  const [signatories, setSignatories] = useState<Signatory[]>([]);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
 
   const [trashItems, setTrashItems] = useState<TrashItemDTO[]>([]);
 
@@ -61,6 +69,10 @@ export function SettingsPage() {
       setLogoMode(settings.logo_mode);
       setDefaultDocTheme(settings.default_doc_theme);
       setShowStudioCredit(settings.show_studio_credit_in_docs);
+      setDefaultRulesText(settings.default_rules_text || '');
+      setMaxExamsPerDay(settings.max_exams_per_day_soft ?? 2);
+      setMinRestMinutes(settings.min_rest_minutes ?? 15);
+      setSignatories(settings.signatories || []);
     }
   }, [settings]);
 
@@ -68,6 +80,7 @@ export function SettingsPage() {
     e.preventDefault();
     setSaving(true);
     setSavedMsg(null);
+    setErrorMsg(null);
     try {
       await updateSettings({
         institution_name: institutionName,
@@ -75,8 +88,14 @@ export function SettingsPage() {
         logo_mode: logoMode,
         default_doc_theme: defaultDocTheme,
         show_studio_credit_in_docs: showStudioCredit,
+        default_rules_text: defaultRulesText,
+        max_exams_per_day_soft: maxExamsPerDay,
+        min_rest_minutes: minRestMinutes,
+        signatories: signatories.filter((s) => s.role.trim() && s.name.trim()),
       });
       setSavedMsg('Kurum ve marka ayarları kaydedildi.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Ayarlar kaydedilemedi.');
     } finally {
       setSaving(false);
     }
@@ -84,23 +103,33 @@ export function SettingsPage() {
 
   const handleFileUpload = (slot: 'light' | 'dark' | 'print', file: File | undefined) => {
     if (!file) return;
+    setErrorMsg(null);
     const reader = new FileReader();
     reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        await uploadCustomLogo(slot, reader.result);
-        setSavedMsg(`Özel ${slot} logosu güncellendi.`);
+        try {
+          await uploadCustomLogo(slot, reader.result);
+          setSavedMsg(`Özel ${slot} logosu güncellendi.`);
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Logo yüklenemedi.');
+        }
       }
     };
     reader.readAsDataURL(file);
   };
 
   const handleRestore = async (item: TrashItemDTO) => {
-    await apiFetch('/api/system/trash/restore', {
-      method: 'POST',
-      body: JSON.stringify({ entity_type: item.entity_type, id: item.id }),
-    });
-    setSavedMsg(`"${item.title}" çöp kutusundan geri yüklendi.`);
-    await loadTrash();
+    setErrorMsg(null);
+    try {
+      await apiFetch('/api/system/trash/restore', {
+        method: 'POST',
+        body: JSON.stringify({ entity_type: item.entity_type, id: item.id }),
+      });
+      setSavedMsg(`"${item.title}" çöp kutusundan geri yüklendi.`);
+      await loadTrash();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Kayıt geri yüklenemedi.');
+    }
   };
 
   return (
@@ -118,6 +147,34 @@ export function SettingsPage() {
           {savedMsg}
         </div>
       )}
+      {errorMsg && (
+        <div className="p-3 rounded-lg text-[13px] bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)]">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Account & Password Security Card (All authenticated users) */}
+      <div className="surface-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <span className="w-10 h-10 rounded-xl bg-[#CCFF00] text-black flex items-center justify-center shrink-0">
+            <KeyRound className="w-5 h-5" />
+          </span>
+          <div>
+            <h2 className="text-[15px] font-bold">Hesap & Şifre Güvenliği</h2>
+            <p className="text-[12px] text-[var(--text-secondary)]">
+              Hesap şifrenizi istediğiniz zaman güncelleyebilirsiniz; diğer cihazlardaki oturumlar otomatik kapatılır.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setPasswordModalOpen(true)}
+          className="btn-lime h-9 px-4 text-[13px] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+        >
+          <KeyRound className="w-4 h-4 text-black" />
+          Şifremi Değiştir
+        </button>
+      </div>
 
       {/* 6-Logo Preview Gallery */}
       <div className="surface-card p-5 space-y-4">
@@ -296,6 +353,102 @@ export function SettingsPage() {
           </label>
         </div>
 
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+              Sınıf Başına Günlük Önerilen Maks. Sınav (Uyarı Eşiği)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={6}
+              value={maxExamsPerDay}
+              onChange={(e) => setMaxExamsPerDay(Number(e.target.value))}
+              className="input-field w-full h-10 px-3 text-[13px] tabular-nums"
+            />
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+              Ardışık Sınavlar Arası Minimum Mola (dk)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={120}
+              value={minRestMinutes}
+              onChange={(e) => setMinRestMinutes(Number(e.target.value))}
+              className="input-field w-full h-10 px-3 text-[13px] tabular-nums"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+            Varsayılan Sınav Kuralları (PDF & QR Portalı)
+          </label>
+          <textarea
+            rows={4}
+            value={defaultRulesText}
+            onChange={(e) => setDefaultRulesText(e.target.value)}
+            className="input-field w-full p-3 text-[12.5px]"
+          />
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <label className="text-[12px] font-medium text-[var(--text-secondary)]">
+              Resmi Belge İmza Bloğu (En fazla 6 kişi)
+            </label>
+            {signatories.length < 6 && (
+              <button
+                type="button"
+                onClick={() => setSignatories((s) => [...s, { role: 'Onay', title: 'Unvan', name: 'Ad Soyad' }])}
+                className="h-7 px-2.5 rounded-lg border border-[var(--border-hairline)] text-[11px] font-medium inline-flex items-center gap-1 hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                İmzacı Ekle
+              </button>
+            )}
+          </div>
+          <div className="space-y-2">
+            {signatories.map((sig, idx) => (
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-10 gap-2 items-center">
+                <input
+                  value={sig.role}
+                  onChange={(e) =>
+                    setSignatories((s) => s.map((item, i) => (i === idx ? { ...item, role: e.target.value } : item)))
+                  }
+                  placeholder="Görev (Hazırlayan)"
+                  className="input-field sm:col-span-3 h-9 px-2.5 text-[12px]"
+                />
+                <input
+                  value={sig.title}
+                  onChange={(e) =>
+                    setSignatories((s) => s.map((item, i) => (i === idx ? { ...item, title: e.target.value } : item)))
+                  }
+                  placeholder="Unvan"
+                  className="input-field sm:col-span-3 h-9 px-2.5 text-[12px]"
+                />
+                <input
+                  value={sig.name}
+                  onChange={(e) =>
+                    setSignatories((s) => s.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item)))
+                  }
+                  placeholder="Ad Soyad"
+                  className="input-field sm:col-span-3 h-9 px-2.5 text-[12px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setSignatories((s) => s.filter((_, i) => i !== idx))}
+                  className="h-9 px-2 rounded-lg border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--semantic-danger)] inline-flex items-center justify-center cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
         <div className="pt-2">
           <button
             type="submit"
@@ -361,12 +514,20 @@ export function SettingsPage() {
       </div>
 
       {/* Backup & System Tools */}
-      <SystemAdminPanels onNotify={(msg) => setSavedMsg(msg)} />
+      <SystemAdminPanels onNotify={(msg) => setSavedMsg(msg)} onError={(msg) => setErrorMsg(msg)} />
+
+      {passwordModalOpen && <ChangePasswordModal onClose={() => setPasswordModalOpen(false)} />}
     </div>
   );
 }
 
-function SystemAdminPanels({ onNotify }: { onNotify: (msg: string) => void }) {
+function SystemAdminPanels({
+  onNotify,
+  onError,
+}: {
+  onNotify: (msg: string) => void;
+  onError: (msg: string) => void;
+}) {
   const [users, setUsers] = useState<
     Array<{ id: number; full_name: string; title: string | null; email_or_username: string; role: string }>
   >([]);
@@ -393,12 +554,35 @@ function SystemAdminPanels({ onNotify }: { onNotify: (msg: string) => void }) {
   }, [loadAdmin]);
 
   const changeRole = async (userId: number, role: string) => {
-    await apiFetch(`/api/system/users/${userId}/role`, {
-      method: 'PATCH',
-      body: JSON.stringify({ role }),
-    });
-    onNotify('Kullanıcı rolü güncellendi.');
-    await loadAdmin();
+    try {
+      await apiFetch(`/api/system/users/${userId}/role`, {
+        method: 'PATCH',
+        body: JSON.stringify({ role }),
+      });
+      onNotify('Kullanıcı rolü güncellendi.');
+      await loadAdmin();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Rol güncellenemedi.');
+    }
+  };
+
+  const resetUserPassword = async (u: { id: number; full_name: string }) => {
+    const newPassword = prompt(`"${u.full_name}" için yeni şifre giriniz (en az 6 karakter):`);
+    if (!newPassword) return;
+    if (newPassword.length < 6) {
+      onError('Yeni şifre en az 6 karakter olmalıdır.');
+      return;
+    }
+    try {
+      await apiFetch(`/api/system/users/${u.id}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ new_password: newPassword }),
+      });
+      onNotify(`${u.full_name} kullanıcısının şifresi sıfırlandı.`);
+      await loadAdmin();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Şifre sıfırlanamadı.');
+    }
   };
 
   const triggerSqliteBackup = async () => {
@@ -409,6 +593,8 @@ function SystemAdminPanels({ onNotify }: { onNotify: (msg: string) => void }) {
       });
       onNotify(`SQLite yedeği oluşturuldu: ${res.filename} (${Math.round(res.sizeBytes / 1024)} KB)`);
       await loadAdmin();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Yedek alınamadı.');
     } finally {
       setBackingUp(false);
     }
@@ -456,16 +642,25 @@ function SystemAdminPanels({ onNotify }: { onNotify: (msg: string) => void }) {
                   </div>
                   <div className="text-[11px] text-[var(--text-secondary)]">{u.email_or_username}</div>
                 </div>
-                <select
-                  value={u.role}
-                  onChange={(e) => changeRole(u.id, e.target.value)}
-                  className="input-field h-8 px-2 text-[12px]"
-                >
-                  <option value="admin">Yönetici</option>
-                  <option value="department_head">Bölüm Başkanı</option>
-                  <option value="instructor">Öğretim Elemanı</option>
-                  <option value="viewer">İzleyici</option>
-                </select>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => resetUserPassword(u)}
+                    className="h-8 px-2.5 rounded-lg border border-[var(--border-hairline)] text-[11px] font-medium hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  >
+                    Şifre Sıfırla
+                  </button>
+                  <select
+                    value={u.role}
+                    onChange={(e) => changeRole(u.id, e.target.value)}
+                    className="input-field h-8 px-2 text-[12px]"
+                  >
+                    <option value="admin">Yönetici</option>
+                    <option value="department_head">Bölüm Başkanı</option>
+                    <option value="instructor">Öğretim Elemanı</option>
+                    <option value="viewer">İzleyici</option>
+                  </select>
+                </div>
               </div>
             ))}
           </div>

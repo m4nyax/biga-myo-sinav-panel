@@ -13,6 +13,7 @@ export function runMigrations(db: Database.Database): void {
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'instructor' CHECK(role IN ('admin', 'department_head', 'instructor', 'viewer')),
       theme_pref TEXT NOT NULL DEFAULT 'light' CHECK(theme_pref IN ('light', 'dark')),
+      token_version INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       deleted_at TEXT NULL
     );
@@ -273,10 +274,17 @@ export function runMigrations(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_programs_dept ON programs(department_id);
     CREATE INDEX IF NOT EXISTS idx_courses_program ON courses(program_id);
     CREATE INDEX IF NOT EXISTS idx_exams_draft ON exams(draft_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_exams_draft_course ON exams(draft_id, course_id);
     CREATE INDEX IF NOT EXISTS idx_exams_date_time ON exams(exam_date, start_time);
     CREATE INDEX IF NOT EXISTS idx_exam_rooms_exam ON exam_room_allocations(exam_id);
     CREATE INDEX IF NOT EXISTS idx_exam_invig_exam ON exam_invigilators(exam_id);
   `);
+
+  // Safe additive migration for existing databases missing token_version
+  const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+  if (!userCols.some((c) => c.name === 'token_version')) {
+    db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1');
+  }
 
   // Ensure singleton institution_settings row exists
   const existing = db.prepare('SELECT id FROM institution_settings WHERE id = 1').get();

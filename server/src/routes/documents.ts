@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { getDb } from '../db/connection.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
+import { writeAuditLog } from '../utils/audit.js';
 import { loadSchedulerContext } from './scheduler.js';
 
 interface StudentRow {
@@ -274,6 +275,33 @@ export async function documentsRoutes(app: FastifyInstance): Promise<void> {
       };
       if (!b.term_id) return reply.code(400).send({ error: 'Dönem seçilmelidir.' });
       const db = getDb();
+      const courseRow = db
+        .prepare(
+          `SELECT c.id, c.instructor_ids_json, p.department_id
+           FROM courses c JOIN programs p ON p.id = c.program_id
+           WHERE c.id = ? AND c.deleted_at IS NULL`
+        )
+        .get(courseId) as { id: number; instructor_ids_json: string; department_id: number } | undefined;
+      if (!courseRow) return reply.code(404).send({ error: 'Ders bulunamadı.' });
+
+      const user = request.currentUser!;
+      if (user.role === 'department_head') {
+        if (!user.department_id || user.department_id !== courseRow.department_id) {
+          return reply.code(403).send({ error: 'Yalnızca kendi bölümünüzün evrak takibini güncelleyebilirsiniz.' });
+        }
+      } else if (user.role === 'instructor') {
+        const instIds = JSON.parse(courseRow.instructor_ids_json || '[]') as number[];
+        const selfInst = db
+          .prepare(
+            'SELECT id FROM instructors WHERE deleted_at IS NULL AND (LOWER(email) = ? OR LOWER(full_name) = ?)'
+          )
+          .get(user.email_or_username.toLocaleLowerCase('tr-TR'), user.full_name.toLocaleLowerCase('tr-TR')) as
+          | { id: number }
+          | undefined;
+        if (!selfInst || !instIds.includes(selfInst.id)) {
+          return reply.code(403).send({ error: 'Yalnızca sorumlu olduğunuz derslerin takibini güncelleyebilirsiniz.' });
+        }
+      }
       db.prepare(`
         INSERT INTO exam_paper_tracking (term_id, course_id, questions_ready, envelope_delivered, exam_held, graded, obs_entered, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
@@ -318,18 +346,25 @@ export async function documentsRoutes(app: FastifyInstance): Promise<void> {
       const crypto = await import('node:crypto');
       const { env } = await import('../env.js');
 
-      const archiveDir = path.join(env.rootDir, 'data', 'archives');
+      const archiveDir = path.join(env.dataDir, 'archives');
       if (!fs.existsSync(archiveDir)) fs.mkdirSync(archiveDir, { recursive: true });
 
+      const allowedExts = new Set(['.pdf', '.xlsx', '.xls', '.csv', '.docx', '.doc', '.png', '.jpg', '.jpeg', '.webp']);
+      const baseName = path.basename(data.filename || 'belge.pdf');
+      const safeExt = path.extname(baseName).toLowerCase().slice(0, 10) || '.pdf';
+      if (!allowedExts.has(safeExt)) {
+        return reply
+          .code(400)
+          .send({ error: 'Yalnızca PDF, Excel, Word veya görsel (PNG/JPG/WebP) dosyaları yüklenebilir.' });
+      }
       const buf = await data.toBuffer();
-      const safeExt = path.extname(data.filename || '.pdf').slice(0, 10) || '.pdf';
       const storedName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${safeExt}`;
       const storedPath = path.join(archiveDir, storedName);
       fs.writeFileSync(storedPath, buf);
 
       const fields = data.fields as Record<string, { value?: string } | undefined>;
-      const title = fields?.title?.value?.trim() || data.filename;
-      const category = fields?.category?.value?.trim() || 'sinav-programi';
+      const title = fields?.title?.value?.trim() || baseName;
+      const category = fields?.category?.value?.trim() || 'sinav-evraki';
       const termId = fields?.term_id?.value ? Number(fields.term_id.value) : null;
 
       const db = getDb();
@@ -338,7 +373,7 @@ export async function documentsRoutes(app: FastifyInstance): Promise<void> {
           `INSERT INTO archived_files (term_id, category, title, file_name, mime_type, file_size, stored_path, uploaded_by)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(termId, category, title, data.filename, data.mimetype, buf.length, storedPath, request.currentUser!.id);
+        .run(termId, category, title, baseName, data.mimetype, buf.length, storedPath, request.currentUser!.id);
 
       const created = db.prepare('SELECT * FROM archived_files WHERE id = ?').get(res.lastInsertRowid);
       return reply.code(201).send({ file: created });
@@ -364,10 +399,22 @@ export async function documentsRoutes(app: FastifyInstance): Promise<void> {
   app.delete(
     '/api/documents/archives/:id',
     { preHandler: [requireAuth, requireRole(['admin', 'department_head'])] },
-    async (request) => {
+    async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
       const db = getDb();
+      const existing = db
+        .prepare('SELECT title FROM archived_files WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as { title: string } | undefined;
+      if (!existing) return reply.code(404).send({ error: 'Arşiv dosyası bulunamadı.' });
       db.prepare("UPDATE archived_files SET deleted_at = datetime('now') WHERE id = ?").run(id);
+      writeAuditLog(db, {
+        userId: request.currentUser!.id,
+        userName: request.currentUser!.full_name,
+        action: 'SOFT_DELETE',
+        entityType: 'archived_files',
+        entityId: id,
+        summary: `Arşiv belgesi silindi: ${existing.title}`,
+      });
       return { ok: true };
     }
   );

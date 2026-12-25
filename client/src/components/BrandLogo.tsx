@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LOGO_ASSETS, type LogoMode } from '@sinav-panel/shared';
 import { useThemeStore } from '../store/themeStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -106,6 +106,10 @@ export function BrandLogo({
       (logoMode === 'original' ? LOGO_ASSETS.original : LOGO_ASSETS.light);
     styleClass += ' rounded-full overflow-hidden object-cover ring-1 ring-[var(--border-hairline)]';
   }
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
 
   if (imgError) {
     return <BmyoFallbackSvg size={size} isDark={resolvedVariant === 'dark' || resolvedVariant === 'mark'} />;

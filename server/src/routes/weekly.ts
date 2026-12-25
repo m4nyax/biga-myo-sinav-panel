@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
+import { weeklyItemSchema } from '@sinav-panel/shared';
 import { getDb } from '../db/connection.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
+import { writeAuditLog } from '../utils/audit.js';
 
 export async function weeklyRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/weekly', { preHandler: [requireAuth] }, async (request) => {
@@ -29,19 +31,13 @@ export async function weeklyRoutes(app: FastifyInstance): Promise<void> {
     '/api/weekly',
     { preHandler: [requireAuth, requireRole(['admin', 'department_head'])] },
     async (request, reply) => {
-      const b = (request.body || {}) as {
-        term_id: number;
-        program_id: number;
-        course_id: number;
-        instructor_id?: number | null;
-        room_id?: number | null;
-        day_of_week: number;
-        start_time: string;
-        end_time: string;
-      };
-      if (!b.term_id || !b.program_id || !b.course_id || !b.day_of_week || !b.start_time || !b.end_time) {
-        return reply.code(400).send({ error: 'Tüm zorunlu ders programı alanları doldurulmalıdır.' });
+      const parsed = weeklyItemSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply
+          .code(400)
+          .send({ error: parsed.error.issues[0]?.message || 'Tüm zorunlu ders programı alanları doldurulmalıdır.' });
       }
+      const b = parsed.data;
       const db = getDb();
       const res = db
         .prepare(
@@ -68,10 +64,21 @@ export async function weeklyRoutes(app: FastifyInstance): Promise<void> {
   app.delete(
     '/api/weekly/:id',
     { preHandler: [requireAuth, requireRole(['admin', 'department_head'])] },
-    async (request) => {
+    async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
       const db = getDb();
-      db.prepare("UPDATE weekly_schedule_items SET deleted_at = datetime('now') WHERE id = ?").run(id);
+      const res = db
+        .prepare("UPDATE weekly_schedule_items SET deleted_at = datetime('now') WHERE id = ? AND deleted_at IS NULL")
+        .run(id);
+      if (res.changes === 0) return reply.code(404).send({ error: 'Kayıt bulunamadı.' });
+      writeAuditLog(db, {
+        userId: request.currentUser!.id,
+        userName: request.currentUser!.full_name,
+        action: 'SOFT_DELETE',
+        entityType: 'weekly_schedule_items',
+        entityId: id,
+        summary: `Haftalık program kaydı silindi (#${id}).`,
+      });
       return { ok: true };
     }
   );

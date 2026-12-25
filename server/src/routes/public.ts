@@ -12,7 +12,7 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
       const publicCode = String((request.params as { publicCode: string }).publicCode || '').trim();
       const db = getDb();
       const draft = db
-        .prepare('SELECT id FROM schedule_drafts WHERE public_code = ? AND deleted_at IS NULL')
+        .prepare("SELECT id FROM schedule_drafts WHERE public_code = ? AND status = 'published' AND deleted_at IS NULL")
         .get(publicCode) as { id: number } | undefined;
 
       if (!draft) {
@@ -115,8 +115,23 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const slots = db
-        .prepare('SELECT day_of_week, exam_date, session_label, reason FROM instructor_unavailability WHERE instructor_id = ?')
+        .prepare(
+          'SELECT day_of_week, exam_date, session_label, reason FROM instructor_unavailability WHERE instructor_id = ? AND term_id IS NULL'
+        )
         .all(inst.id);
+
+      const activeTerm = db
+        .prepare('SELECT session_times_json FROM exam_terms WHERE deleted_at IS NULL ORDER BY is_active DESC, id DESC LIMIT 1')
+        .get() as { session_times_json: string } | undefined;
+      let sessionTimes = ['09:00', '10:30', '13:30', '15:00'];
+      if (activeTerm?.session_times_json) {
+        try {
+          const parsed = JSON.parse(activeTerm.session_times_json);
+          if (Array.isArray(parsed) && parsed.length > 0) sessionTimes = parsed;
+        } catch {
+          // keep defaults
+        }
+      }
 
       return {
         instructor: {
@@ -124,6 +139,7 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
           full_name: inst.full_name,
           availability_locked: Boolean(inst.availability_locked),
         },
+        session_times: sessionTimes,
         slots,
       };
     }

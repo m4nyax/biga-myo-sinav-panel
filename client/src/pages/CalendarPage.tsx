@@ -15,7 +15,7 @@ function getDatesInRange(start: string, end: string): string[] {
   const cur = new Date(`${start}T12:00:00Z`);
   const last = new Date(`${end}T12:00:00Z`);
   let guard = 0;
-  while (cur <= last && guard < 45) {
+  while (cur <= last && guard < 120) {
     list.push(cur.toISOString().slice(0, 10));
     cur.setUTCDate(cur.getUTCDate() + 1);
     guard++;
@@ -33,6 +33,7 @@ export function CalendarPage() {
     exam_kind: 'Final' as ExamKind,
     start_date: '2026-01-05',
     end_date: '2026-01-16',
+    copy_schedule: true,
   });
   const [newSession, setNewSession] = useState('16:30');
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +63,10 @@ export function CalendarPage() {
         end_date: modal.end_date || '',
         excluded_dates: modal.excluded_dates || [],
         session_times: modal.session_times || ['09:00', '10:30', '13:30', '15:00'],
-        break_minutes: Number(modal.break_minutes) || 15,
+        break_minutes:
+          modal.break_minutes != null && Number.isFinite(Number(modal.break_minutes))
+            ? Number(modal.break_minutes)
+            : 15,
         is_active: Boolean(modal.is_active),
       };
       if (modal.id) {
@@ -91,12 +95,21 @@ export function CalendarPage() {
   const handleClone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cloneSource) return;
-    await apiFetch(`/api/terms/${cloneSource.id}/clone`, {
-      method: 'POST',
-      body: JSON.stringify({ ...cloneForm, copy_schedule: false }),
-    });
-    setCloneSource(null);
-    await loadData();
+    setError(null);
+    if (cloneForm.end_date < cloneForm.start_date) {
+      setError('Bitiş tarihi başlangıç tarihinden önce olamaz.');
+      return;
+    }
+    try {
+      await apiFetch(`/api/terms/${cloneSource.id}/clone`, {
+        method: 'POST',
+        body: JSON.stringify(cloneForm),
+      });
+      setCloneSource(null);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Dönem kopyalanamadı.');
+    }
   };
 
   const toggleExcludedDate = (iso: string) => {
@@ -181,6 +194,7 @@ export function CalendarPage() {
                       exam_kind: t.exam_kind === 'Vize' ? 'Final' : 'Bütünleme',
                       start_date: t.start_date,
                       end_date: t.end_date,
+                      copy_schedule: true,
                     });
                   }}
                   title="Dönemi Kopyala (Final/Bütünleme/Mazeret)"
@@ -401,6 +415,19 @@ export function CalendarPage() {
               Aktif dönem olarak ayarla
             </label>
 
+            <label className="flex items-center gap-2 text-[12px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cloneForm.copy_schedule}
+                onChange={(e) => setCloneForm({ ...cloneForm, copy_schedule: e.target.checked })}
+              />
+              Mevcut sınav yerleşimlerini yeni tarihlere kaydırarak kopyala
+            </label>
+            {error && (
+              <div className="p-2.5 rounded-lg text-[12px] bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)]">
+                {error}
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setModal(null)} className="h-9 px-4 rounded-lg border border-[var(--border-hairline)] text-[13px] cursor-pointer">
                 İptal
@@ -479,6 +506,19 @@ export function CalendarPage() {
                 />
               </div>
             </div>
+            <label className="flex items-center gap-2 text-[12px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cloneForm.copy_schedule}
+                onChange={(e) => setCloneForm({ ...cloneForm, copy_schedule: e.target.checked })}
+              />
+              Mevcut sınav yerleşimlerini yeni tarihlere kaydırarak kopyala
+            </label>
+            {error && (
+              <div className="p-2.5 rounded-lg text-[12px] bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)]">
+                {error}
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setCloneSource(null)} className="h-9 px-4 rounded-lg border border-[var(--border-hairline)] text-[13px] cursor-pointer">
                 İptal

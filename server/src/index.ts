@@ -28,6 +28,7 @@ async function bootstrap() {
   const app = Fastify({
     logger: env.nodeEnv !== 'production',
     bodyLimit: 5 * 1024 * 1024,
+    trustProxy: true,
   });
 
   app.decorateRequest('currentUser', null);

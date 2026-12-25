@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
+import bcrypt from 'bcryptjs';
 import {
+  adminResetPasswordSchema,
   trashRestoreSchema,
   type GlobalSearchResultDTO,
   type TrashEntityType,
@@ -102,9 +104,11 @@ export async function systemRoutes(app: FastifyInstance): Promise<void> {
       }
       const { entity_type, id } = parsed.data;
       const db = getDb();
-      const res = db.prepare(`UPDATE ${entity_type} SET deleted_at = NULL WHERE id = ?`).run(id);
+      const res = db
+        .prepare(`UPDATE ${entity_type} SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL`)
+        .run(id);
       if (res.changes === 0) {
-        return reply.code(404).send({ error: 'Kayıt bulunamadı.' });
+        return reply.code(404).send({ error: 'Çöp kutusunda bu kayıt bulunamadı.' });
       }
 
       writeAuditLog(db, {
@@ -211,6 +215,23 @@ export async function systemRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(400).send({ error: 'Geçersiz rol.' });
       }
       const db = getDb();
+      const target = db
+        .prepare('SELECT id, role, full_name FROM users WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as { id: number; role: string; full_name: string } | undefined;
+      if (!target) {
+        return reply.code(404).send({ error: 'Kullanıcı bulunamadı.' });
+      }
+      if (target.role === 'admin' && role !== 'admin') {
+        const adminCount = (
+          db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND deleted_at IS NULL").get() as {
+            c: number;
+          }
+        ).c;
+        if (adminCount <= 1) {
+          return reply.code(400).send({ error: 'Sistemdeki son yöneticinin rolü düşürülemez.' });
+        }
+      }
+
       db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
       writeAuditLog(db, {
         userId: request.currentUser!.id,
@@ -218,7 +239,40 @@ export async function systemRoutes(app: FastifyInstance): Promise<void> {
         action: 'CHANGE_ROLE',
         entityType: 'users',
         entityId: id,
-        summary: `Kullanıcı #${id} rolü '${role}' olarak güncellendi.`,
+        summary: `${target.full_name} rolü '${role}' olarak güncellendi.`,
+      });
+      return { ok: true };
+    }
+  );
+
+  // Admin password reset for another user
+  app.post(
+    '/api/system/users/:id/reset-password',
+    { preHandler: [requireAuth, requireRole(['admin'])] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string }).id);
+      const parsed = adminResetPasswordSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: parsed.error.issues[0]?.message || 'Geçersiz şifre.' });
+      }
+      const db = getDb();
+      const target = db
+        .prepare('SELECT id, full_name FROM users WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as { id: number; full_name: string } | undefined;
+      if (!target) return reply.code(404).send({ error: 'Kullanıcı bulunamadı.' });
+
+      const newHash = await bcrypt.hash(parsed.data.new_password, 10);
+      db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?').run(
+        newHash,
+        id
+      );
+      writeAuditLog(db, {
+        userId: request.currentUser!.id,
+        userName: request.currentUser!.full_name,
+        action: 'RESET_PASSWORD',
+        entityType: 'users',
+        entityId: id,
+        summary: `${target.full_name} kullanıcısının şifresi yönetici tarafından sıfırlandı.`,
       });
       return { ok: true };
     }
@@ -275,7 +329,7 @@ export async function systemRoutes(app: FastifyInstance): Promise<void> {
     const path = await import('node:path');
     const { env } = await import('../env.js');
 
-    const backupDir = path.join(env.rootDir, 'data', 'backups');
+    const backupDir = path.join(env.dataDir, 'backups');
     if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
 
     const filename = `sinav-panel-${new Date().toISOString().replace(/[:.]/g, '-')}.db`;

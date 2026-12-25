@@ -24,21 +24,27 @@ export function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [dismissedOnboarding, setDismissedOnboarding] = useState(false);
 
+  const activeTermId = useSettingsStore((s) => s.activeTermId);
   const fetchTerms = useSettingsStore((s) => s.fetchTerms);
+  const [error, setError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
+      const q = activeTermId ? `?termId=${activeTermId}` : '';
       const [sumRes, checkRes] = await Promise.all([
-        apiFetch<DashboardSummaryDTO>('/api/dashboard/summary'),
+        apiFetch<DashboardSummaryDTO>(`/api/dashboard/summary${q}`),
         apiFetch<{ items: ChecklistItemDTO[] }>('/api/dashboard/checklist'),
       ]);
       setSummary(sumRes);
       setChecklist(checkRes.items);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Özet veriler yüklenemedi.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeTermId]);
 
   useEffect(() => {
     loadData();
@@ -81,6 +87,12 @@ export function DashboardPage() {
           </Link>
         </div>
       </div>
+
+      {error && (
+        <div className="p-3 rounded-lg text-[13px] bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)]">
+          {error}
+        </div>
+      )}
 
       {/* 4 tabular-nums KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

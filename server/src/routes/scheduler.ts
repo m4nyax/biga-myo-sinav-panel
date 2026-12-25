@@ -5,7 +5,11 @@ import {
   autoAssignInvigilators,
   autoDistributeExams,
   computeInstructorLoads,
+  examInvigilatorsSchema,
+  examRoomsSchema,
+  moveExamSchema,
   suggestSlotsForCourse,
+  swapInvigilatorSchema,
   timeToMinutes,
   intervalsOverlap,
   validateSchedule,
@@ -347,10 +351,22 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
   app.delete(
     '/api/scheduler/drafts/:id',
     { preHandler: [requireAuth, requireRole(['admin'])] },
-    async (request) => {
+    async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
       const db = getDb();
+      const existing = db
+        .prepare('SELECT name FROM schedule_drafts WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as { name: string } | undefined;
+      if (!existing) return reply.code(404).send({ error: 'Taslak bulunamadı.' });
       db.prepare("UPDATE schedule_drafts SET deleted_at = datetime('now') WHERE id = ?").run(id);
+      writeAuditLog(db, {
+        userId: request.currentUser!.id,
+        userName: request.currentUser!.full_name,
+        action: 'SOFT_DELETE',
+        entityType: 'schedule_drafts',
+        entityId: id,
+        summary: `Sınav taslağı silindi: ${existing.name}`,
+      });
       return { ok: true };
     }
   );
@@ -471,13 +487,11 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
     '/api/scheduler/exams/move',
     { preHandler: [requireAuth, requireRole(['admin', 'department_head'])] },
     async (request, reply) => {
-      const body = (request.body || {}) as {
-        draft_id: number;
-        course_id: number;
-        exam_date: string | null;
-        start_time: string | null;
-        room_ids?: number[];
-      };
+      const parsed = moveExamSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: parsed.error.issues[0]?.message || 'Geçersiz taşıma isteği.' });
+      }
+      const body = parsed.data;
 
       const loaded = loadSchedulerContext(body.draft_id);
       if (!loaded) return reply.code(404).send({ error: 'Taslak bulunamadı.' });
@@ -503,23 +517,22 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
           return;
         }
 
-        // Compute already occupied rooms at target time excluding courses being moved
         const movingCourseIds = new Set(coursesToMove.map((c) => c.id));
         const startMin = timeToMinutes(body.start_time);
-        const occupied = new Set<number>();
-
-        for (const ex of loaded.hydratedExams) {
-          if (movingCourseIds.has(ex.course_id)) continue;
-          if (ex.exam_date !== body.exam_date) continue;
-          if (intervalsOverlap(startMin, targetCourse.exam_duration_min, timeToMinutes(ex.start_time), ex.duration_min)) {
-            for (const r of ex.rooms) occupied.add(r.room_id);
-          }
-        }
+        const claimedThisTx = new Set<number>();
 
         for (const c of coursesToMove) {
+          const occupied = new Set<number>(claimedThisTx);
+          for (const ex of loaded.hydratedExams) {
+            if (movingCourseIds.has(ex.course_id)) continue;
+            if (ex.exam_date !== body.exam_date) continue;
+            if (intervalsOverlap(startMin, c.exam_duration_min, timeToMinutes(ex.start_time), ex.duration_min)) {
+              for (const r of ex.rooms) occupied.add(r.room_id);
+            }
+          }
+
           const existing = loaded.hydratedExams.find((e) => e.course_id === c.id);
           const alloc = allocateRoomsForCourse(c.student_count, c.required_room_tags, loaded.ctx.rooms, occupied);
-          for (const a of alloc.allocations) occupied.add(a.room_id);
 
           if (existing) {
             const changedSlot = existing.exam_date !== body.exam_date || existing.start_time !== body.start_time;
@@ -546,14 +559,18 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
               existing.id
             );
 
-            // Re-allocate rooms only if current rooms conflict or none assigned
-            const existingConflicts = existing.rooms.some((r) => occupied.has(r.room_id) && !alloc.allocations.some((a) => a.room_id === r.room_id));
+            const existingConflicts = existing.rooms.some((r) => occupied.has(r.room_id));
             if (existing.rooms.length === 0 || existingConflicts) {
               db.prepare('DELETE FROM exam_room_allocations WHERE exam_id = ?').run(existing.id);
               const insRoom = db.prepare(
                 'INSERT INTO exam_room_allocations (exam_id, room_id, allocated_count, sort_order) VALUES (?, ?, ?, ?)'
               );
-              alloc.allocations.forEach((a, idx) => insRoom.run(existing.id, a.room_id, a.allocated_count, idx));
+              alloc.allocations.forEach((a, idx) => {
+                insRoom.run(existing.id, a.room_id, a.allocated_count, idx);
+                claimedThisTx.add(a.room_id);
+              });
+            } else {
+              for (const r of existing.rooms) claimedThisTx.add(r.room_id);
             }
           } else {
             const res = db
@@ -574,7 +591,10 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
             const insRoom = db.prepare(
               'INSERT INTO exam_room_allocations (exam_id, room_id, allocated_count, sort_order) VALUES (?, ?, ?, ?)'
             );
-            alloc.allocations.forEach((a, idx) => insRoom.run(newExamId, a.room_id, a.allocated_count, idx));
+            alloc.allocations.forEach((a, idx) => {
+              insRoom.run(newExamId, a.room_id, a.allocated_count, idx);
+              claimedThisTx.add(a.room_id);
+            });
           }
         }
       })();
@@ -610,7 +630,11 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: [requireAuth, requireRole(['admin', 'department_head'])] },
     async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
-      const rooms = ((request.body as { rooms?: Array<{ room_id: number; allocated_count: number }> })?.rooms) || [];
+      const parsed = examRoomsSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'Geçersiz salon dağılım verisi.' });
+      }
+      const rooms = parsed.data.rooms;
       const db = getDb();
       const ex = db.prepare('SELECT draft_id FROM exams WHERE id = ?').get(id) as { draft_id: number } | undefined;
       if (!ex) return reply.code(404).send({ error: 'Sınav bulunamadı.' });
@@ -634,10 +658,11 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: [requireAuth, requireRole(['admin', 'department_head'])] },
     async (request, reply) => {
       const id = Number((request.params as { id: string }).id);
-      const invigilators =
-        ((request.body as {
-          invigilators?: Array<{ room_id: number | null; instructor_id: number; role: 'primary' | 'assistant' | 'jury' }>;
-        })?.invigilators) || [];
+      const parsed = examInvigilatorsSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'Geçersiz gözetmen verisi.' });
+      }
+      const invigilators = parsed.data.invigilators;
       const db = getDb();
       const ex = db.prepare('SELECT draft_id FROM exams WHERE id = ?').get(id) as { draft_id: number } | undefined;
       if (!ex) return reply.code(404).send({ error: 'Sınav bulunamadı.' });
@@ -805,13 +830,26 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
 
   // Invigilator Load + Backup Swapper data
   app.get('/api/scheduler/invigilators/load', { preHandler: [requireAuth] }, async (request, reply) => {
-    const draftIdParam = (request.query as { draftId?: string }).draftId;
+    const { draftId: draftIdParam, termId: termIdParam } = request.query as { draftId?: string; termId?: string };
     const db = getDb();
     let draftId = draftIdParam ? Number(draftIdParam) : null;
     if (!draftId) {
-      const latest = db
-        .prepare('SELECT id FROM schedule_drafts WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 1')
-        .get() as { id: number } | undefined;
+      let termId = termIdParam ? Number(termIdParam) : null;
+      if (!termId) {
+        const activeTerm = db
+          .prepare('SELECT id FROM exam_terms WHERE deleted_at IS NULL ORDER BY is_active DESC, id DESC LIMIT 1')
+          .get() as { id: number } | undefined;
+        termId = activeTerm?.id ?? null;
+      }
+      const latest = termId
+        ? (db
+            .prepare(
+              "SELECT id FROM schedule_drafts WHERE term_id = ? AND deleted_at IS NULL ORDER BY CASE WHEN status='published' THEN 0 ELSE 1 END, id DESC LIMIT 1"
+            )
+            .get(termId) as { id: number } | undefined)
+        : (db
+            .prepare('SELECT id FROM schedule_drafts WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 1')
+            .get() as { id: number } | undefined);
       draftId = latest?.id ?? null;
     }
     if (!draftId) return reply.code(404).send({ error: 'Aktif taslak bulunamadı.' });
@@ -836,27 +874,42 @@ export async function schedulerRoutes(app: FastifyInstance): Promise<void> {
     '/api/scheduler/invigilators/swap',
     { preHandler: [requireAuth, requireRole(['admin', 'department_head'])] },
     async (request, reply) => {
-      const body = (request.body || {}) as {
-        exam_id: number;
-        room_id: number | null;
-        old_instructor_id: number;
-        new_instructor_id: number;
-      };
+      const parsed = swapInvigilatorSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'Geçersiz gözetmen değişiklik verisi.' });
+      }
+      const body = parsed.data;
       const db = getDb();
       const ex = db.prepare('SELECT draft_id FROM exams WHERE id = ?').get(body.exam_id) as
         | { draft_id: number }
         | undefined;
       if (!ex) return reply.code(404).send({ error: 'Sınav bulunamadı.' });
 
-      if (body.room_id != null) {
-        db.prepare(
-          'UPDATE exam_invigilators SET instructor_id = ? WHERE exam_id = ? AND room_id = ? AND instructor_id = ?'
-        ).run(body.new_instructor_id, body.exam_id, body.room_id, body.old_instructor_id);
-      } else {
-        db.prepare(
-          'UPDATE exam_invigilators SET instructor_id = ? WHERE exam_id = ? AND instructor_id = ?'
-        ).run(body.new_instructor_id, body.exam_id, body.old_instructor_id);
+      const res =
+        body.room_id != null
+          ? db
+              .prepare(
+                'UPDATE exam_invigilators SET instructor_id = ? WHERE exam_id = ? AND room_id = ? AND instructor_id = ?'
+              )
+              .run(body.new_instructor_id, body.exam_id, body.room_id, body.old_instructor_id)
+          : db
+              .prepare(
+                'UPDATE exam_invigilators SET instructor_id = ? WHERE exam_id = ? AND room_id IS NULL AND instructor_id = ?'
+              )
+              .run(body.new_instructor_id, body.exam_id, body.old_instructor_id);
+
+      if (res.changes === 0) {
+        return reply.code(404).send({ error: 'Değiştirilecek gözetmen görevi bulunamadı.' });
       }
+
+      writeAuditLog(db, {
+        userId: request.currentUser!.id,
+        userName: request.currentUser!.full_name,
+        action: 'SWAP_INVIGILATOR',
+        entityType: 'exams',
+        entityId: body.exam_id,
+        summary: `Sınav #${body.exam_id} gözetmeni #${body.old_instructor_id} → #${body.new_instructor_id} olarak değiştirildi.`,
+      });
 
       const loaded = loadSchedulerContext(ex.draft_id)!;
       return {

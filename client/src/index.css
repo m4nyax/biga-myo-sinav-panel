@@ -108,6 +108,130 @@ h1, h2, h3, h4, .font-display {
   border-color: var(--text-primary);
 }
 
+/* ============================================================
+   Glass Sidebar UI (Video 1 Reference)
+   ============================================================ */
+.glass-sidebar {
+  background: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(244, 245, 248, 0.74) 100%
+  );
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  box-shadow:
+    0 20px 50px -15px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.04);
+}
+
+[data-theme="dark"] .glass-sidebar {
+  background: linear-gradient(
+    165deg,
+    rgba(28, 29, 36, 0.78) 0%,
+    rgba(13, 14, 18, 0.86) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 24px 60px -12px rgba(0, 0, 0, 0.75),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.glass-pill-active {
+  background: rgba(15, 23, 42, 0.07);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+
+[data-theme="dark"] .glass-pill-active {
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.glass-input-pill {
+  background: rgba(15, 23, 42, 0.045);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+}
+
+[data-theme="dark"] .glass-input-pill {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.glass-tooltip {
+  background: rgba(255, 255, 255, 0.96);
+  color: #0D0D0F;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.18);
+}
+
+[data-theme="dark"] .glass-tooltip {
+  background: rgba(255, 255, 255, 0.94);
+  color: #0D0D0F;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  box-shadow: 0 12px 28px -6px rgba(0, 0, 0, 0.65);
+}
+
+.glass-scrollbar::-webkit-scrollbar {
+  width: 4px;
+}
+.glass-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 140, 0.25);
+  border-radius: 999px;
+}
+
+/* ============================================================
+   Liquid Glass Solar Eclipse Theme Switch (Video 2 Reference)
+   ============================================================ */
+.liquid-eclipse-light {
+  background: linear-gradient(145deg, rgba(235, 233, 228, 0.92), rgba(212, 208, 200, 0.85));
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    inset 0 2px 5px rgba(15, 23, 42, 0.12),
+    inset 0 -1px 2px rgba(255, 255, 255, 0.85),
+    0 4px 12px rgba(15, 23, 42, 0.1);
+}
+
+.liquid-eclipse-dark {
+  background: linear-gradient(145deg, rgba(24, 24, 30, 0.92), rgba(10, 10, 14, 0.96));
+  border: 1px solid rgba(255, 245, 220, 0.22);
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.75),
+    inset 0 -1px 2px rgba(255, 230, 185, 0.14),
+    0 4px 14px rgba(0, 0, 0, 0.55);
+}
+
+.liquid-eclipse-thumb-light {
+  background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.95), rgba(226, 224, 219, 0.88));
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    0 3px 8px rgba(15, 23, 42, 0.2),
+    inset 0 1px 2px rgba(255, 255, 255, 1),
+    inset 0 -2px 4px rgba(15, 23, 42, 0.08);
+}
+
+.liquid-eclipse-thumb-dark {
+  background: radial-gradient(circle at 32% 28%, rgba(68, 66, 76, 0.85), rgba(20, 20, 26, 0.92));
+  border: 1px solid rgba(255, 245, 220, 0.34);
+  box-shadow:
+    0 3px 10px rgba(0, 0, 0, 0.7),
+    inset 0 1px 2px rgba(255, 255, 255, 0.28),
+    inset 0 -2px 5px rgba(255, 215, 145, 0.14);
+}
+
+@keyframes eclipsePulse {
+  0% { transform: scale(0.86); opacity: 0.75; }
+  50% { transform: scale(1.1); opacity: 1; filter: drop-shadow(0 0 8px rgba(247, 217, 156, 0.95)); }
+  100% { transform: scale(1); opacity: 0.9; }
+}
+
+.liquid-eclipse-corona {
+  animation: eclipsePulse 0.42s ease-in-out;
+}
+
 /* Vector Print Foundations */
 .print-holiday-hatch {
   background-image: repeating-linear-gradient(
@@ -129,9 +253,21 @@ h1, h2, h3, h4, .font-display {
   page-break-after: always;
 }
 
+.print-table-fixed {
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.print-table-fixed th,
+.print-table-fixed td {
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
 @media print {
   @page {
-    margin: 10mm;
+    margin: 8mm;
   }
 
   * {
@@ -145,10 +281,34 @@ h1, h2, h3, h4, .font-display {
     color: #0D0D0F !important;
     margin: 0 !important;
     padding: 0 !important;
+    width: 100% !important;
   }
 
   .no-print {
     display: none !important;
+  }
+
+  .app-shell-root {
+    display: block !important;
+    background: #FFFFFF !important;
+  }
+
+  .app-main-print {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+  }
+
+  .print-layout-grid {
+    display: block !important;
+  }
+
+  .print-preview-host {
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
   }
 
   .print-sheet {
@@ -158,6 +318,7 @@ h1, h2, h3, h4, .font-display {
     padding: 0 !important;
     width: 100% !important;
     max-width: none !important;
+    min-height: 0 !important;
   }
 
   table thead {

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { ExamTermDTO, InstitutionSettingsDTO } from '@sinav-panel/shared';
+import type { AuditLogDTO, DashboardSummaryDTO, ExamTermDTO, InstitutionSettingsDTO } from '@sinav-panel/shared';
 import { apiFetch } from '../lib/api';
 
 interface SettingsState {
@@ -7,20 +7,28 @@ interface SettingsState {
   terms: ExamTermDTO[];
   activeTermId: number | null;
   sidebarCollapsed: boolean;
+  conflictsCount: number;
+  warningsCount: number;
+  recentLogs: AuditLogDTO[];
   fetchSettings: () => Promise<void>;
   fetchPublicBranding: () => Promise<void>;
   fetchTerms: () => Promise<void>;
+  fetchLiveStatus: (termId?: number | null) => Promise<void>;
   updateSettings: (patch: Partial<InstitutionSettingsDTO>) => Promise<InstitutionSettingsDTO>;
   uploadCustomLogo: (slot: 'light' | 'dark' | 'print', dataUrl: string | null) => Promise<InstitutionSettingsDTO>;
   setActiveTermId: (termId: number | null) => void;
   toggleSidebar: () => void;
+  reset: () => void;
 }
 
-export const useSettingsStore = create<SettingsState>((set) => ({
+export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: null,
   terms: [],
   activeTermId: null,
   sidebarCollapsed: false,
+  conflictsCount: 0,
+  warningsCount: 0,
+  recentLogs: [],
 
   fetchSettings: async () => {
     try {
@@ -68,8 +76,27 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   fetchTerms: async () => {
     try {
       const { terms } = await apiFetch<{ terms: ExamTermDTO[] }>('/api/terms');
-      const active = terms.find((t) => t.is_active) ?? terms[0] ?? null;
+      const currentId = get().activeTermId;
+      const stillValid = currentId && terms.some((t) => t.id === currentId);
+      const active = stillValid
+        ? terms.find((t) => t.id === currentId)!
+        : terms.find((t) => t.is_active) ?? terms[0] ?? null;
       set({ terms, activeTermId: active ? active.id : null });
+    } catch {
+      // ignore
+    }
+  },
+
+  fetchLiveStatus: async (termId) => {
+    try {
+      const targetId = termId !== undefined ? termId : get().activeTermId;
+      const q = targetId ? `?termId=${targetId}` : '';
+      const sum = await apiFetch<DashboardSummaryDTO>(`/api/dashboard/summary${q}`);
+      set({
+        conflictsCount: sum.conflictsCount,
+        warningsCount: sum.warningsCount,
+        recentLogs: sum.recentLogs || [],
+      });
     } catch {
       // ignore
     }
@@ -93,6 +120,17 @@ export const useSettingsStore = create<SettingsState>((set) => ({
     return settings;
   },
 
-  setActiveTermId: (termId) => set({ activeTermId: termId }),
+  setActiveTermId: (termId) => {
+    set({ activeTermId: termId });
+    get().fetchLiveStatus(termId);
+  },
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  reset: () =>
+    set({
+      terms: [],
+      activeTermId: null,
+      conflictsCount: 0,
+      warningsCount: 0,
+      recentLogs: [],
+    }),
 }));
